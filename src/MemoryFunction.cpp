@@ -43,6 +43,12 @@
 #elif defined(MEMFUNC_USE_MMAP)
 #include <sys/mman.h>
 #include <pthread.h>
+#if !defined(MEMFUNC_MMAP_ADDITIONAL_FLAGS)
+#define MEMFUNC_USE_ARENA
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+#endif
 #elif defined(MEMFUNC_USE_WASM)
 EM_JS_DEPS(WasmMemoryFunction, "$addFunction,$removeFunction");
 EM_JS(int, WasmCreateFunction, (emscripten::EM_VAL moduleHandle),
@@ -78,6 +84,92 @@ EM_JS(emscripten::EM_VAL, WasmCreateModule, (uintptr_t code, uintptr_t size),
 });
 #else
 #error "No API to use for CMemoryFunction"
+#endif
+
+#ifdef MEMFUNC_USE_ARENA
+//Functions packed in large executable regions: thousands of small functions each on their own pages make
+//instruction TLB misses on every call between them. Freed space is reused by functions of the same size class.
+namespace
+{
+	class CCodeArena
+	{
+	public:
+		static size_t GetAllocSize(size_t size)
+		{
+			if(size <= 0x400)
+			{
+				return (size + 0x3F) & ~static_cast<size_t>(0x3F);
+			}
+			size_t power = 0x400;
+			while(power < size)
+			{
+				power <<= 1;
+			}
+			size_t step = power / 8;
+			return (size + step - 1) & ~(step - 1);
+		}
+
+		void* Allocate(size_t size)
+		{
+			size_t allocSize = GetAllocSize(size);
+			if(allocSize > LARGE_SIZE)
+			{
+				void* code = mmap(nullptr, allocSize, PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				assert(code != MAP_FAILED);
+				return code;
+			}
+			std::lock_guard<std::mutex> lock(m_mutex);
+			auto& freeList = m_freeLists[allocSize];
+			if(!freeList.empty())
+			{
+				void* code = freeList.back();
+				freeList.pop_back();
+				return code;
+			}
+			if((m_regionBase == nullptr) || ((m_regionUsed + allocSize) > REGION_SIZE))
+			{
+				void* region = mmap(nullptr, REGION_SIZE, PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				assert(region != MAP_FAILED);
+				m_regionBase = reinterpret_cast<uint8*>(region);
+				m_regionUsed = 0;
+			}
+			void* code = m_regionBase + m_regionUsed;
+			m_regionUsed += allocSize;
+			return code;
+		}
+
+		void Free(void* code, size_t size)
+		{
+			size_t allocSize = GetAllocSize(size);
+			if(allocSize > LARGE_SIZE)
+			{
+				munmap(code, allocSize);
+				return;
+			}
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_freeLists[allocSize].push_back(code);
+		}
+
+	private:
+		enum : size_t
+		{
+			REGION_SIZE = 32 * 1024 * 1024,
+			LARGE_SIZE = 1024 * 1024,
+		};
+
+		std::mutex m_mutex;
+		uint8* m_regionBase = nullptr;
+		size_t m_regionUsed = 0;
+		std::unordered_map<size_t, std::vector<void*>> m_freeLists;
+	};
+
+	CCodeArena& GetCodeArena()
+	{
+		//Never destroyed: functions can outlive static destructors
+		static auto arena = new CCodeArena();
+		return *arena;
+	}
+}
 #endif
 
 CMemoryFunction::CMemoryFunction()
@@ -119,8 +211,13 @@ CMemoryFunction::CMemoryFunction(const void* code, size_t size)
 		additionalMapFlags = MEMFUNC_MMAP_ADDITIONAL_FLAGS;
 	#endif
 	m_size = size;
+#ifdef MEMFUNC_USE_ARENA
+	(void)additionalMapFlags;
+	m_code = GetCodeArena().Allocate(size);
+#else
 	m_code = mmap(nullptr, size, PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | additionalMapFlags, -1, 0);
 	assert(m_code != MAP_FAILED);
+#endif
 #ifdef MEMFUNC_MMAP_REQUIRES_JIT_WRITE_PROTECT
 	pthread_jit_write_protect_np(false);
 #endif
@@ -163,6 +260,8 @@ void CMemoryFunction::Reset()
 		framework_aligned_free(m_code);
 #elif defined(MEMFUNC_USE_MACHVM)
 		vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(m_code), m_size);
+#elif defined(MEMFUNC_USE_ARENA)
+		GetCodeArena().Free(m_code, m_size);
 #elif defined(MEMFUNC_USE_MMAP)
 		munmap(m_code, m_size);
 #elif defined(MEMFUNC_USE_WASM)
