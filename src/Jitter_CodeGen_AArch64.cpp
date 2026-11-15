@@ -326,6 +326,13 @@ CCodeGen_AArch64::CONSTMATCHER CCodeGen_AArch64::g_constMatchers[] =
 	{ OP_ISREFNULL,      MATCH_VARIABLE,       MATCH_VAR_REF,        MATCH_ANY,           MATCH_NIL,      &CCodeGen_AArch64::Emit_IsRefNull_VarVar                    },
 
 	{ OP_LOADFROMREF,    MATCH_VARIABLE,       MATCH_VAR_REF,        MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_LoadFromRef_VarVar                  },
+
+	{ OP_LOADFROMPAGE,   MATCH_VARIABLE,       MATCH_ANY32,          MATCH_NIL,           MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
+	{ OP_LOAD8FROMPAGE,  MATCH_VARIABLE,       MATCH_ANY32,          MATCH_NIL,           MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
+	{ OP_LOAD16FROMPAGE, MATCH_VARIABLE,       MATCH_ANY32,          MATCH_NIL,           MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
+	{ OP_STOREATPAGE,    MATCH_NIL,            MATCH_ANY32,          MATCH_ANY32,         MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
+	{ OP_STORE8ATPAGE,   MATCH_NIL,            MATCH_ANY32,          MATCH_ANY32,         MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
+	{ OP_STORE16ATPAGE,  MATCH_NIL,            MATCH_ANY32,          MATCH_ANY32,         MATCH_VAR_REF,  &CCodeGen_AArch64::Emit_PageAccess                          },
 	{ OP_LOADFROMREF,    MATCH_VARIABLE,       MATCH_VAR_REF,        MATCH_ANY32,         MATCH_NIL,      &CCodeGen_AArch64::Emit_LoadFromRef_VarVarAny               },
 
 	{ OP_LOADFROMREF,    MATCH_VAR_REF,        MATCH_VAR_REF,        MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_LoadFromRef_Ref_VarVar              },
@@ -365,6 +372,7 @@ CCodeGen_AArch64::CONSTMATCHER CCodeGen_AArch64::g_constMatchers[] =
 	
 	{ OP_EXTERNJMP,      MATCH_NIL,            MATCH_CONSTANTPTR,    MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_ExternJmp                           },
 	{ OP_EXTERNJMP_DYN,  MATCH_NIL,            MATCH_CONSTANTPTR,    MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_ExternJmpDynamic                    },
+	{ OP_EXTERNJMP_REF,  MATCH_NIL,            MATCH_VAR_REF,        MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_ExternJmpRef                        },
 
 	{ OP_JMP,            MATCH_NIL,            MATCH_NIL,            MATCH_NIL,           MATCH_NIL,      &CCodeGen_AArch64::Emit_Jmp                                 },
 	
@@ -468,6 +476,11 @@ bool CCodeGen_AArch64::SupportsCmpSelect() const
 	return true;
 }
 
+bool CCodeGen_AArch64::SupportsPageAccess() const
+{
+	return true;
+}
+
 uint32 CCodeGen_AArch64::GetPointerSize() const
 {
 	return 8;
@@ -520,7 +533,14 @@ void CCodeGen_AArch64::GenerateCode(const StatementList& statements, unsigned in
 	}
 
 	Emit_Epilog();
-	m_assembler.Ret();
+	if(m_fixedFrameExit)
+	{
+		Emit_FixedFrameExit();
+	}
+	else
+	{
+		m_assembler.Ret();
+	}
 
 	m_assembler.ResolveLabelReferences();
 	m_assembler.ClearLabels();
@@ -949,9 +969,51 @@ uint16 CCodeGen_AArch64::GetSavedRegisterList(uint32 registerUsage)
 	return registerSave;
 }
 
+void CCodeGen_AArch64::GenerateFixedFrame(Framework::CStream& stream, uint32& exitOffset)
+{
+	//x19-x28 are the base and allocated registers; x29 and x30 make a frame record for unwinders
+	CAArch64Assembler assembler;
+	assembler.SetStream(&stream);
+	assembler.Stp_PreIdx(CAArch64Assembler::x29, CAArch64Assembler::x30, CAArch64Assembler::xSP, -16);
+	assembler.Mov_Sp(CAArch64Assembler::x29, CAArch64Assembler::xSP);
+	assembler.Stp_PreIdx(CAArch64Assembler::x19, CAArch64Assembler::x20, CAArch64Assembler::xSP, -16);
+	assembler.Stp_PreIdx(CAArch64Assembler::x21, CAArch64Assembler::x22, CAArch64Assembler::xSP, -16);
+	assembler.Stp_PreIdx(CAArch64Assembler::x23, CAArch64Assembler::x24, CAArch64Assembler::xSP, -16);
+	assembler.Stp_PreIdx(CAArch64Assembler::x25, CAArch64Assembler::x26, CAArch64Assembler::xSP, -16);
+	assembler.Stp_PreIdx(CAArch64Assembler::x27, CAArch64Assembler::x28, CAArch64Assembler::xSP, -16);
+	assembler.Mov(g_baseRegister, CAArch64Assembler::x0);
+	assembler.Br(CAArch64Assembler::x1);
+	exitOffset = static_cast<uint32>(stream.Tell());
+	assembler.Ldp_PostIdx(CAArch64Assembler::x27, CAArch64Assembler::x28, CAArch64Assembler::xSP, 16);
+	assembler.Ldp_PostIdx(CAArch64Assembler::x25, CAArch64Assembler::x26, CAArch64Assembler::xSP, 16);
+	assembler.Ldp_PostIdx(CAArch64Assembler::x23, CAArch64Assembler::x24, CAArch64Assembler::xSP, 16);
+	assembler.Ldp_PostIdx(CAArch64Assembler::x21, CAArch64Assembler::x22, CAArch64Assembler::xSP, 16);
+	assembler.Ldp_PostIdx(CAArch64Assembler::x19, CAArch64Assembler::x20, CAArch64Assembler::xSP, 16);
+	assembler.Ldp_PostIdx(CAArch64Assembler::x29, CAArch64Assembler::x30, CAArch64Assembler::xSP, 16);
+	assembler.Ret();
+}
+
+void CCodeGen_AArch64::Emit_FixedFrameExit()
+{
+	LoadConstant64InRegister(CAArch64Assembler::x16, reinterpret_cast<uintptr_t>(m_fixedFrameExit));
+	m_assembler.Br(CAArch64Assembler::x16);
+}
+
 void CCodeGen_AArch64::Emit_Prolog(const StatementList& statements, uint32 stackSize)
 {
 	uint32 maxParamSpillSize = GetMaxParamSpillSize(statements);
+	if(m_fixedFrameExit)
+	{
+		//The entry saved the registers and set the base register
+		m_fixedFrameStackAlloc = stackSize + maxParamSpillSize;
+		m_paramSpillBase = stackSize;
+		if(m_fixedFrameStackAlloc != 0)
+		{
+			assert(m_fixedFrameStackAlloc < 0x1000);
+			m_assembler.Sub(CAArch64Assembler::xSP, CAArch64Assembler::xSP, m_fixedFrameStackAlloc, CAArch64Assembler::ADDSUB_IMM_SHIFT_LSL0);
+		}
+		return;
+	}
 	m_assembler.Stp_PreIdx(CAArch64Assembler::x29, CAArch64Assembler::x30, CAArch64Assembler::xSP, -16);
 	//Preserve saved registers
 	for(uint32 i = 0; i < 16; i++)
@@ -975,6 +1037,14 @@ void CCodeGen_AArch64::Emit_Prolog(const StatementList& statements, uint32 stack
 
 void CCodeGen_AArch64::Emit_Epilog()
 {
+	if(m_fixedFrameExit)
+	{
+		if(m_fixedFrameStackAlloc != 0)
+		{
+			m_assembler.Add(CAArch64Assembler::xSP, CAArch64Assembler::xSP, m_fixedFrameStackAlloc, CAArch64Assembler::ADDSUB_IMM_SHIFT_LSL0);
+		}
+		return;
+	}
 	m_assembler.Mov_Sp(CAArch64Assembler::xSP, CAArch64Assembler::x29);
 	//Restore saved registers
 	for(int32 i = 15; i >= 0; i--)
@@ -1231,6 +1301,214 @@ void CCodeGen_AArch64::Emit_LoadFromRef_VarVarAny(const STATEMENT& statement)
 	}
 
 	CommitSymbolRegister(dst, valueReg);
+}
+
+//Guest memory access through a page table of 4 KB pages. The fast path is inline; an address whose page
+//isn't in the table goes to the proxy, with the relatives held in registers stored before the call and
+//reloaded after it (the proxy can read or change them).
+void CCodeGen_AArch64::Emit_PageAccess(const STATEMENT& statement)
+{
+	bool isLoad = false;
+	uint32 size = 4;
+	switch(statement.op)
+	{
+	case OP_LOADFROMPAGE:
+		isLoad = true;
+		break;
+	case OP_LOAD8FROMPAGE:
+		isLoad = true;
+		size = 1;
+		break;
+	case OP_LOAD16FROMPAGE:
+		isLoad = true;
+		size = 2;
+		break;
+	case OP_STOREATPAGE:
+		break;
+	case OP_STORE8ATPAGE:
+		size = 1;
+		break;
+	case OP_STORE16ATPAGE:
+		size = 2;
+		break;
+	default:
+		assert(false);
+		break;
+	}
+
+	auto src1 = statement.src1->GetSymbol().get();
+	auto src3 = statement.src3->GetSymbol().get();
+	CSymbol* dst = isLoad ? statement.dst->GetSymbol().get() : nullptr;
+
+	auto addressReg = PrepareSymbolRegisterUse(src1, GetNextTempRegister());
+	auto tableReg = PrepareSymbolRegisterUseRef(src3, GetNextTempRegister64());
+	auto valueReg = isLoad ? PrepareSymbolRegisterDef(dst, GetNextTempRegister())
+	                       : PrepareSymbolRegisterUse(statement.src2->GetSymbol().get(), GetNextTempRegister());
+	auto indexReg = GetNextTempRegister();
+	auto pageReg = GetNextTempRegister64();
+	auto offsetReg = GetNextTempRegister();
+	auto offsetReg64 = static_cast<CAArch64Assembler::REGISTER64>(offsetReg);
+
+	auto slowLabel = m_assembler.CreateLabel();
+	auto doneLabel = m_assembler.CreateLabel();
+
+	m_assembler.Lsr(indexReg, addressReg, 12);
+	m_assembler.Ldr(pageReg, tableReg, static_cast<CAArch64Assembler::REGISTER64>(indexReg), true);
+	m_assembler.Cbz(pageReg, slowLabel);
+	//Offset in the page, aligned on the access size (0xFFC, 0xFFE or 0xFFF)
+	switch(size)
+	{
+	case 4:
+		m_assembler.And(offsetReg, addressReg, 0, 30, 9);
+		break;
+	case 2:
+		m_assembler.And(offsetReg, addressReg, 0, 31, 10);
+		break;
+	default:
+		m_assembler.And(offsetReg, addressReg, 0, 0, 11);
+		break;
+	}
+	switch(statement.op)
+	{
+	case OP_LOADFROMPAGE:
+		m_assembler.Ldr(valueReg, pageReg, offsetReg64, false);
+		break;
+	case OP_LOAD8FROMPAGE:
+		m_assembler.Ldrb(valueReg, pageReg, offsetReg64, false);
+		break;
+	case OP_LOAD16FROMPAGE:
+		m_assembler.Ldrh(valueReg, pageReg, offsetReg64, false);
+		break;
+	case OP_STOREATPAGE:
+		m_assembler.Str(valueReg, pageReg, offsetReg64, false);
+		break;
+	case OP_STORE8ATPAGE:
+		m_assembler.Strb(valueReg, pageReg, offsetReg64, false);
+		break;
+	case OP_STORE16ATPAGE:
+		m_assembler.Strh(valueReg, pageReg, offsetReg64, false);
+		break;
+	default:
+		break;
+	}
+	m_assembler.B(doneLabel);
+
+	m_assembler.MarkLabel(slowLabel);
+	EmitPageAccessSlowPath(statement, addressReg, valueReg, isLoad);
+	m_assembler.MarkLabel(doneLabel);
+
+	if(isLoad)
+	{
+		CommitSymbolRegister(dst, valueReg);
+	}
+}
+
+void CCodeGen_AArch64::EmitPageAccessSlowPath(const STATEMENT& statement, CAArch64Assembler::REGISTER32 addressReg,
+                                              CAArch64Assembler::REGISTER32 valueReg, bool isLoad)
+{
+	//Arguments first: the moves below can use temporary registers.
+	//Getters take (context, address), setters (context, value, address)
+	if(isLoad)
+	{
+		m_assembler.Mov(CAArch64Assembler::w1, addressReg);
+	}
+	else
+	{
+		m_assembler.Mov(CAArch64Assembler::w2, addressReg);
+		m_assembler.Mov(CAArch64Assembler::w1, valueReg);
+	}
+
+	static const std::vector<STATEMENT::PAGE_ACCESS_SYNC> noSync;
+	const auto& sync = statement.pageAccessSync ? *statement.pageAccessSync : noSync;
+
+	auto isRelative = [](const CSymbol* symbol) {
+		return (symbol->m_type == SYM_RELATIVE) || (symbol->m_type == SYM_FP_RELATIVE32) || (symbol->m_type == SYM_RELATIVE128);
+	};
+	auto isMdTemporary = [](const CSymbol* symbol) {
+		return (symbol->m_type == SYM_FP_TEMPORARY32) || (symbol->m_type == SYM_TEMPORARY128);
+	};
+
+	for(const auto& entry : sync)
+	{
+		if(!entry.store || !isRelative(entry.symbol.get())) continue;
+		auto reg = entry.reg.get();
+		switch(reg->m_type)
+		{
+		case SYM_REGISTER:
+			StoreRegisterInMemory(entry.symbol.get(), g_registers[reg->m_valueLow]);
+			break;
+		case SYM_FP_REGISTER32:
+			StoreRegisterInMemoryFp32(entry.symbol.get(), g_registersMd[reg->m_valueLow]);
+			break;
+		case SYM_REGISTER128:
+			StoreRegisterInMemory128(entry.symbol.get(), g_registersMd[reg->m_valueLow]);
+			break;
+		default:
+			assert(false);
+			break;
+		}
+	}
+
+	//Vector registers holding temporaries aren't preserved by the callee
+	uint32 mdSaveCount = 0;
+	for(const auto& entry : sync)
+	{
+		if(isMdTemporary(entry.symbol.get())) mdSaveCount++;
+	}
+	uint32 mdSaveSize = mdSaveCount * 0x10;
+	if(mdSaveSize != 0)
+	{
+		m_assembler.Sub(CAArch64Assembler::xSP, CAArch64Assembler::xSP, static_cast<uint16>(mdSaveSize), CAArch64Assembler::ADDSUB_IMM_SHIFT_LSL0);
+		uint32 slot = 0;
+		for(const auto& entry : sync)
+		{
+			if(!isMdTemporary(entry.symbol.get())) continue;
+			m_assembler.Str_1q(g_registersMd[entry.reg->m_valueLow], CAArch64Assembler::xSP, slot * 0x10);
+			slot++;
+		}
+	}
+
+	m_assembler.Mov(CAArch64Assembler::x0, g_baseRegister);
+	LoadConstant64InRegister(CAArch64Assembler::x16, statement.pageAccessProxy);
+	m_assembler.Blr(CAArch64Assembler::x16);
+
+	if(mdSaveSize != 0)
+	{
+		uint32 slot = 0;
+		for(const auto& entry : sync)
+		{
+			if(!isMdTemporary(entry.symbol.get())) continue;
+			m_assembler.Ldr_1q(g_registersMd[entry.reg->m_valueLow], CAArch64Assembler::xSP, slot * 0x10);
+			slot++;
+		}
+		m_assembler.Add(CAArch64Assembler::xSP, CAArch64Assembler::xSP, static_cast<uint16>(mdSaveSize), CAArch64Assembler::ADDSUB_IMM_SHIFT_LSL0);
+	}
+
+	for(const auto& entry : sync)
+	{
+		if(!isRelative(entry.symbol.get())) continue;
+		auto reg = entry.reg.get();
+		switch(reg->m_type)
+		{
+		case SYM_REGISTER:
+			LoadMemoryInRegister(g_registers[reg->m_valueLow], entry.symbol.get());
+			break;
+		case SYM_FP_REGISTER32:
+			LoadMemoryFp32InRegister(g_registersMd[reg->m_valueLow], entry.symbol.get());
+			break;
+		case SYM_REGISTER128:
+			LoadMemory128InRegister(g_registersMd[reg->m_valueLow], entry.symbol.get());
+			break;
+		default:
+			assert(false);
+			break;
+		}
+	}
+
+	if(isLoad)
+	{
+		m_assembler.Mov(valueReg, CAArch64Assembler::w0);
+	}
 }
 
 void CCodeGen_AArch64::Emit_LoadFromRef_Ref_VarVar(const STATEMENT& statement)
@@ -1637,7 +1915,15 @@ void CCodeGen_AArch64::Emit_ExternJmp(const STATEMENT& statement)
 	m_assembler.Mov(g_paramRegisters64[0], g_baseRegister);
 	Emit_Epilog();
 
-	if(m_generateRelocatableCalls)
+	if(m_fixedFrameExit)
+	{
+		//A C function: call it, then leave
+		auto fctAddressReg = GetNextTempRegister64();
+		LoadConstant64InRegister(fctAddressReg, src1->GetConstantPtr());
+		m_assembler.Blr(fctAddressReg);
+		Emit_FixedFrameExit();
+	}
+	else if(m_generateRelocatableCalls)
 	{
 		if(m_externalSymbolReferencedHandler)
 		{
@@ -1673,6 +1959,21 @@ void CCodeGen_AArch64::Emit_ExternJmpDynamic(const STATEMENT& statement)
 		m_externalSymbolReferencedHandler(src1->GetConstantPtr(), position, CCodeGen::SYMBOL_REF_TYPE::NATIVE_POINTER);
 	}
 	m_stream->Write64(src1->GetConstantPtr());
+}
+
+void CCodeGen_AArch64::Emit_ExternJmpRef(const STATEMENT& statement)
+{
+	auto src1 = statement.src1->GetSymbol().get();
+
+	//x16 isn't restored by the epilogue (allocated registers are)
+	auto addressReg = PrepareSymbolRegisterUseRef(src1, CAArch64Assembler::x16);
+	if(addressReg != CAArch64Assembler::x16)
+	{
+		m_assembler.Mov(CAArch64Assembler::x16, addressReg);
+	}
+	m_assembler.Mov(g_paramRegisters64[0], g_baseRegister);
+	Emit_Epilog();
+	m_assembler.Br(CAArch64Assembler::x16);
 }
 
 void CCodeGen_AArch64::Emit_Jmp(const STATEMENT& statement)

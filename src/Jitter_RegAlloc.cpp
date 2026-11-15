@@ -68,6 +68,32 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 			    });
 		}
 
+		//Page accesses call their proxy on their slow path: tell them which registers hold relatives (to store
+		//before the call and reload after) and which hold temporaries the call could clobber.
+		for(const auto& statementInfo : IndexedStatementList(basicBlock.statements))
+		{
+			auto& statement(statementInfo.statement);
+			const auto& statementIdx(statementInfo.index);
+			if(statementIdx < allocRange.first) continue;
+			if(statementIdx > allocRange.second) break;
+			if(!IsPageAccessOperation(statement.op)) continue;
+
+			auto sync = std::make_shared<std::vector<STATEMENT::PAGE_ACCESS_SYNC>>();
+			for(const auto& symbolRegAllocPair : symbolRegAllocs)
+			{
+				const auto& symbol = symbolRegAllocPair.first;
+				const auto& symbolRegAlloc = symbolRegAllocPair.second;
+				if(symbolRegAlloc.registerId == -1) continue;
+				STATEMENT::PAGE_ACCESS_SYNC entry;
+				entry.symbol = symbol;
+				entry.reg = symbolTable.MakeSymbol(symbolRegAlloc.registerType, symbolRegAlloc.registerId);
+				//Written in its register before this statement (a relative must be stored for the proxy to see it)
+				entry.store = (symbolRegAlloc.firstDef != -1) && (static_cast<unsigned int>(symbolRegAlloc.firstDef) < statementIdx);
+				sync->push_back(entry);
+			}
+			statement.pageAccessSync = std::move(sync);
+		}
+
 		//Prepare load and spills
 		for(const auto& symbolRegAllocPair : symbolRegAllocs)
 		{
@@ -139,7 +165,8 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 			    (statement.op != OP_JMP) &&
 			    (statement.op != OP_CALL) &&
 			    (statement.op != OP_EXTERNJMP) &&
-			    (statement.op != OP_EXTERNJMP_DYN))
+			    (statement.op != OP_EXTERNJMP_DYN) &&
+			    (statement.op != OP_EXTERNJMP_REF))
 			{
 				statementIterator++;
 			}

@@ -217,6 +217,7 @@ CCodeGen_x86_64::CONSTMATCHER CCodeGen_x86_64::g_constMatchers[] =
 
 	{ OP_EXTERNJMP,     MATCH_NIL, MATCH_CONSTANTPTR, MATCH_NIL, MATCH_NIL, &CCodeGen_x86_64::Emit_ExternJmp },
 	{ OP_EXTERNJMP_DYN, MATCH_NIL, MATCH_CONSTANTPTR, MATCH_NIL, MATCH_NIL, &CCodeGen_x86_64::Emit_ExternJmp },
+	{ OP_EXTERNJMP_REF, MATCH_NIL, MATCH_VAR_REF,     MATCH_NIL, MATCH_NIL, &CCodeGen_x86_64::Emit_ExternJmpRef },
 
 	{ OP_MOV, MATCH_MEMORY64,   MATCH_MEMORY64,   MATCH_NIL, MATCH_NIL, &CCodeGen_x86_64::Emit_Mov_Mem64Mem64 },
 	{ OP_MOV, MATCH_RELATIVE64, MATCH_CONSTANT64, MATCH_NIL, MATCH_NIL, &CCodeGen_x86_64::Emit_Mov_Rel64Cst64 },
@@ -250,6 +251,13 @@ CCodeGen_x86_64::CONSTMATCHER CCodeGen_x86_64::g_constMatchers[] =
 
 	{ OP_LOADFROMREF, MATCH_VAR_REF, MATCH_VAR_REF, MATCH_NIL,   MATCH_NIL, &CCodeGen_x86_64::Emit_LoadFromRef_Ref_VarVar },
 	{ OP_LOADFROMREF, MATCH_VAR_REF, MATCH_VAR_REF, MATCH_ANY32, MATCH_NIL, &CCodeGen_x86_64::Emit_LoadFromRef_Ref_VarVarAny },
+
+	{ OP_LOADFROMPAGE,   MATCH_VARIABLE, MATCH_ANY32, MATCH_NIL,   MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
+	{ OP_LOAD8FROMPAGE,  MATCH_VARIABLE, MATCH_ANY32, MATCH_NIL,   MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
+	{ OP_LOAD16FROMPAGE, MATCH_VARIABLE, MATCH_ANY32, MATCH_NIL,   MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
+	{ OP_STOREATPAGE,    MATCH_NIL,      MATCH_ANY32, MATCH_ANY32, MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
+	{ OP_STORE8ATPAGE,   MATCH_NIL,      MATCH_ANY32, MATCH_ANY32, MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
+	{ OP_STORE16ATPAGE,  MATCH_NIL,      MATCH_ANY32, MATCH_ANY32, MATCH_VAR_REF, &CCodeGen_x86_64::Emit_PageAccess },
 
 	{ OP_STOREATREF, MATCH_NIL, MATCH_VAR_REF, MATCH_MEMORY64, MATCH_NIL, &CCodeGen_x86_64::Emit_StoreAtRef_64_VarMem },
 	{ OP_STOREATREF, MATCH_NIL, MATCH_VAR_REF, MATCH_CONSTANT64, MATCH_NIL, &CCodeGen_x86_64::Emit_StoreAtRef_64_VarCst },
@@ -606,6 +614,21 @@ void CCodeGen_x86_64::Emit_ExternJmp(const STATEMENT& statement)
 	m_assembler.JmpEd(CX86Assembler::MakeRegisterAddress(CX86Assembler::rAX));
 }
 
+void CCodeGen_x86_64::Emit_ExternJmpRef(const STATEMENT& statement)
+{
+	auto src1 = statement.src1->GetSymbol().get();
+
+	//rAX isn't restored by the epilogue (allocated registers are)
+	auto addressReg = PrepareRefSymbolRegisterUse(src1, CX86Assembler::rAX);
+	if(addressReg != CX86Assembler::rAX)
+	{
+		m_assembler.MovEq(CX86Assembler::rAX, CX86Assembler::MakeRegisterAddress(addressReg));
+	}
+	m_assembler.MovEq(m_paramRegs[0], CX86Assembler::MakeRegisterAddress(g_baseRegister));
+	Emit_Epilog();
+	m_assembler.JmpEd(CX86Assembler::MakeRegisterAddress(CX86Assembler::rAX));
+}
+
 void CCodeGen_x86_64::Emit_Mov_Mem64Mem64(const STATEMENT& statement)
 {
 	CSymbol* dst = statement.dst->GetSymbol().get();
@@ -841,6 +864,178 @@ void CCodeGen_x86_64::Emit_LoadFromRef_Ref_VarVarAny(const STATEMENT& statement)
 	auto dstReg = PrepareRefSymbolRegisterDef(dst, CX86Assembler::rDX);
 	m_assembler.MovEq(dstReg, MakeRefBaseScaleSymbolAddress(src1, CX86Assembler::rAX, src2, CX86Assembler::rCX, scale));
 	CommitRefSymbolRegister(dst, dstReg);
+}
+
+//Same contract as the AArch64 version: fast path through the page table, proxy call with the relatives held
+//in registers stored before it and reloaded after it.
+void CCodeGen_x86_64::Emit_PageAccess(const STATEMENT& statement)
+{
+	bool isLoad = (statement.op == OP_LOADFROMPAGE) || (statement.op == OP_LOAD8FROMPAGE) || (statement.op == OP_LOAD16FROMPAGE);
+	uint32 size = 4;
+	if((statement.op == OP_LOAD8FROMPAGE) || (statement.op == OP_STORE8ATPAGE)) size = 1;
+	if((statement.op == OP_LOAD16FROMPAGE) || (statement.op == OP_STORE16ATPAGE)) size = 2;
+
+	auto src1 = statement.src1->GetSymbol().get();
+	auto src3 = statement.src3->GetSymbol().get();
+	CSymbol* dst = isLoad ? statement.dst->GetSymbol().get() : nullptr;
+
+	auto addressReg = PrepareSymbolRegisterUse(src1, CX86Assembler::rCX);
+	auto tableReg = PrepareRefSymbolRegisterUse(src3, CX86Assembler::rAX);
+	auto valueReg = isLoad ? PrepareSymbolRegisterDef(dst, CX86Assembler::rDX)
+	                       : PrepareSymbolRegisterUse(statement.src2->GetSymbol().get(), CX86Assembler::rDX);
+	auto indexReg = CX86Assembler::r10;
+	auto pageReg = CX86Assembler::r11;
+
+	auto slowLabel = m_assembler.CreateLabel();
+	auto doneLabel = m_assembler.CreateLabel();
+
+	m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
+	m_assembler.ShrEd(CX86Assembler::MakeRegisterAddress(indexReg), 12);
+	m_assembler.MovEq(pageReg, CX86Assembler::MakeBaseOffIndexScaleAddress(tableReg, 0, indexReg, 8));
+	m_assembler.TestEq(pageReg, CX86Assembler::MakeRegisterAddress(pageReg));
+	m_assembler.JzJx(slowLabel);
+	m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
+	m_assembler.AndId(CX86Assembler::MakeRegisterAddress(indexReg), 0x1000 - size);
+	auto memAddress = CX86Assembler::MakeBaseOffIndexScaleAddress(pageReg, 0, indexReg, 1);
+	switch(statement.op)
+	{
+	case OP_LOADFROMPAGE:
+		m_assembler.MovEd(valueReg, memAddress);
+		break;
+	case OP_LOAD8FROMPAGE:
+		m_assembler.MovzxEb(valueReg, memAddress);
+		break;
+	case OP_LOAD16FROMPAGE:
+		m_assembler.MovzxEw(valueReg, memAddress);
+		break;
+	case OP_STOREATPAGE:
+		m_assembler.MovGd(memAddress, valueReg);
+		break;
+	case OP_STORE8ATPAGE:
+		m_assembler.MovGb(memAddress, valueReg);
+		break;
+	case OP_STORE16ATPAGE:
+		m_assembler.MovGw(memAddress, valueReg);
+		break;
+	default:
+		assert(false);
+		break;
+	}
+	m_assembler.JmpJx(doneLabel);
+
+	m_assembler.MarkLabel(slowLabel);
+
+	//Getters take (context, address), setters (context, value, address). The value goes first: on System V
+	//the address parameter is rDX, which can hold the value.
+	if(isLoad)
+	{
+		m_assembler.MovEd(m_paramRegs[1], CX86Assembler::MakeRegisterAddress(addressReg));
+	}
+	else
+	{
+		m_assembler.MovEd(m_paramRegs[1], CX86Assembler::MakeRegisterAddress(valueReg));
+		m_assembler.MovEd(m_paramRegs[2], CX86Assembler::MakeRegisterAddress(addressReg));
+	}
+
+	static const std::vector<STATEMENT::PAGE_ACCESS_SYNC> noSync;
+	const auto& sync = statement.pageAccessSync ? *statement.pageAccessSync : noSync;
+	auto isRelative = [](const CSymbol* symbol) {
+		return (symbol->m_type == SYM_RELATIVE) || (symbol->m_type == SYM_FP_RELATIVE32) || (symbol->m_type == SYM_RELATIVE128);
+	};
+	auto isMdTemporary = [](const CSymbol* symbol) {
+		return (symbol->m_type == SYM_FP_TEMPORARY32) || (symbol->m_type == SYM_TEMPORARY128);
+	};
+
+	for(const auto& entry : sync)
+	{
+		if(!entry.store || !isRelative(entry.symbol.get())) continue;
+		auto symbol = entry.symbol.get();
+		auto reg = entry.reg.get();
+		switch(reg->m_type)
+		{
+		case SYM_REGISTER:
+			m_assembler.MovGd(MakeRelativeSymbolAddress(symbol), m_registers[reg->m_valueLow]);
+			break;
+		case SYM_FP_REGISTER32:
+			m_assembler.MovssEd(MakeRelativeFp32SymbolAddress(symbol), m_mdRegisters[reg->m_valueLow]);
+			break;
+		case SYM_REGISTER128:
+			m_assembler.MovapsVo(MakeRelative128SymbolElementAddress(symbol, 0), m_mdRegisters[reg->m_valueLow]);
+			break;
+		default:
+			assert(false);
+			break;
+		}
+	}
+
+	//The callee keeps its shadow space at rSP; slots go above it (the frame already has 0x20 bytes there)
+	uint32 mdSaveCount = 0;
+	for(const auto& entry : sync)
+	{
+		if(isMdTemporary(entry.symbol.get())) mdSaveCount++;
+	}
+	uint32 mdSaveSize = mdSaveCount * 0x10;
+	if(mdSaveSize != 0)
+	{
+		m_assembler.SubIq(CX86Assembler::MakeRegisterAddress(CX86Assembler::rSP), mdSaveSize);
+		uint32 slot = 0;
+		for(const auto& entry : sync)
+		{
+			if(!isMdTemporary(entry.symbol.get())) continue;
+			m_assembler.MovapsVo(CX86Assembler::MakeIndRegOffAddress(CX86Assembler::rSP, 0x20 + slot * 0x10), m_mdRegisters[entry.reg->m_valueLow]);
+			slot++;
+		}
+	}
+
+	m_assembler.MovEq(m_paramRegs[0], CX86Assembler::MakeRegisterAddress(g_baseRegister));
+	m_assembler.MovIq(CX86Assembler::rAX, statement.pageAccessProxy);
+	m_assembler.CallEd(CX86Assembler::MakeRegisterAddress(CX86Assembler::rAX));
+
+	if(mdSaveSize != 0)
+	{
+		uint32 slot = 0;
+		for(const auto& entry : sync)
+		{
+			if(!isMdTemporary(entry.symbol.get())) continue;
+			m_assembler.MovapsVo(m_mdRegisters[entry.reg->m_valueLow], CX86Assembler::MakeIndRegOffAddress(CX86Assembler::rSP, 0x20 + slot * 0x10));
+			slot++;
+		}
+		m_assembler.AddIq(CX86Assembler::MakeRegisterAddress(CX86Assembler::rSP), mdSaveSize);
+	}
+
+	for(const auto& entry : sync)
+	{
+		if(!isRelative(entry.symbol.get())) continue;
+		auto symbol = entry.symbol.get();
+		auto reg = entry.reg.get();
+		switch(reg->m_type)
+		{
+		case SYM_REGISTER:
+			m_assembler.MovEd(m_registers[reg->m_valueLow], MakeRelativeSymbolAddress(symbol));
+			break;
+		case SYM_FP_REGISTER32:
+			m_assembler.MovssEd(m_mdRegisters[reg->m_valueLow], MakeRelativeFp32SymbolAddress(symbol));
+			break;
+		case SYM_REGISTER128:
+			m_assembler.MovapsVo(m_mdRegisters[reg->m_valueLow], MakeRelative128SymbolElementAddress(symbol, 0));
+			break;
+		default:
+			assert(false);
+			break;
+		}
+	}
+
+	if(isLoad)
+	{
+		m_assembler.MovEd(valueReg, CX86Assembler::MakeRegisterAddress(CX86Assembler::rAX));
+	}
+
+	m_assembler.MarkLabel(doneLabel);
+
+	if(isLoad)
+	{
+		CommitSymbolRegister(dst, valueReg);
+	}
 }
 
 void CCodeGen_x86_64::Emit_StoreAtRef_64_VarMem(const STATEMENT& statement)

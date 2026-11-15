@@ -104,6 +104,15 @@ namespace Jitter
 
 		//EXTERNJMP
 		void Emit_ExternJmp(const STATEMENT&);
+		void Emit_ExternJmpRef(const STATEMENT&);
+
+	public:
+		bool SupportsExternJmpRef() const override
+		{
+			return true;
+		}
+
+	private:
 
 		//MOV
 		void Emit_Mov_Mem64Mem64(const STATEMENT&);
@@ -150,6 +159,15 @@ namespace Jitter
 		void Emit_LoadFromRef_64_MemVarAny(const STATEMENT&);
 		void Emit_LoadFromRef_Ref_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_Ref_VarVarAny(const STATEMENT&);
+		void Emit_PageAccess(const STATEMENT&);
+
+	public:
+		bool SupportsPageAccess() const override
+		{
+			return true;
+		}
+
+	private:
 
 		//STOREATREF
 		void Emit_StoreAtRef_64_VarMem(const STATEMENT&);

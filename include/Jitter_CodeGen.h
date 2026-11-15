@@ -33,6 +33,23 @@ namespace Jitter
 		virtual bool CanHold128BitsReturnValueInRegisters() const = 0;
 		virtual bool SupportsExternalJumps() const = 0;
 		virtual bool SupportsCmpSelect() const = 0;
+		virtual bool SupportsExternJmpRef() const
+		{
+			return false;
+		}
+		virtual bool SupportsPageAccess() const
+		{
+			return false;
+		}
+		//Fixed frame: functions don't save registers; they are entered through a fixed frame entry (which does)
+		//and leave by branching to its exit, so jumps between them skip the saves and restores. nullptr turns it off.
+		virtual bool SupportsFixedFrame() const
+		{
+			return false;
+		}
+		virtual void SetFixedFrameExit(void*)
+		{
+		}
 		virtual void RegisterExternalSymbols(CObjectFile*) const = 0;
 		virtual uint32 GetPointerSize() const = 0;
 

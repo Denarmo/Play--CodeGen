@@ -329,6 +329,19 @@ void CJitter::JumpToDynamic(void* func)
 	InsertStatement(statement);
 }
 
+bool CJitter::SupportsExternJmpRef() const
+{
+	return m_codeGen->SupportsExternJmpRef();
+}
+
+void CJitter::JumpToRef()
+{
+	STATEMENT statement;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.op = OP_EXTERNJMP_REF;
+	InsertStatement(statement);
+}
+
 void CJitter::Lookup(uint32* table)
 {
 	throw std::exception();
@@ -579,6 +592,61 @@ void CJitter::LoadRefFromRefIdx()
 	InsertStatement(statement);
 
 	m_shadow.Push(tempSym);
+}
+
+bool CJitter::SupportsPageAccess() const
+{
+	return m_codeGen->SupportsPageAccess();
+}
+
+void CJitter::LoadFromPage(uint32 size, void* proxy)
+{
+	auto tempSym = MakeSymbol(SYM_TEMPORARY, m_nextTemporary++);
+
+	STATEMENT statement;
+	switch(size)
+	{
+	case 1:
+		statement.op = OP_LOAD8FROMPAGE;
+		break;
+	case 2:
+		statement.op = OP_LOAD16FROMPAGE;
+		break;
+	default:
+		assert(size == 4);
+		statement.op = OP_LOADFROMPAGE;
+		break;
+	}
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	statement.dst = MakeSymbolRef(tempSym);
+	InsertStatement(statement);
+
+	m_shadow.Push(tempSym);
+}
+
+void CJitter::StoreAtPage(uint32 size, void* proxy)
+{
+	STATEMENT statement;
+	switch(size)
+	{
+	case 1:
+		statement.op = OP_STORE8ATPAGE;
+		break;
+	case 2:
+		statement.op = OP_STORE16ATPAGE;
+		break;
+	default:
+		assert(size == 4);
+		statement.op = OP_STOREATPAGE;
+		break;
+	}
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.src2 = MakeSymbolRef(m_shadow.Pull());
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	InsertStatement(statement);
 }
 
 void CJitter::StoreAtRef()

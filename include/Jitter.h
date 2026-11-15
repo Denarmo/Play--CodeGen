@@ -81,6 +81,9 @@ namespace Jitter
 		void DivS();
 		void JumpTo(void*);
 		void JumpToDynamic(void*);
+		//Stack: function address (reference)
+		bool SupportsExternJmpRef() const;
+		void JumpToRef();
 		void Lookup(uint32*);
 		void Lzc();
 		void Mult();
@@ -110,6 +113,12 @@ namespace Jitter
 		void IsRefNull();
 		void LoadFromRef();
 		void LoadFromRefIdx(size_t = sizeof(uint32));
+
+		//Stack: page table (reference), address. Pushes the value (zero extended for 8 and 16 bits).
+		bool SupportsPageAccess() const;
+		void LoadFromPage(uint32 size, void* proxy);
+		//Stack: page table (reference), address, value.
+		void StoreAtPage(uint32 size, void* proxy);
 		void Load8FromRef();
 		void Load8FromRefIdx(size_t = sizeof(uint8));
 		void Load16FromRef();

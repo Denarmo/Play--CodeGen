@@ -2,6 +2,8 @@
 
 #include <list>
 #include <functional>
+#include <memory>
+#include <vector>
 #include "Jitter_SymbolRef.h"
 
 namespace Jitter
@@ -44,6 +46,15 @@ namespace Jitter
 		OP_STOREATREF,
 		OP_STORE8ATREF,
 		OP_STORE16ATREF,
+
+		//Guest memory through a page table: src1 = address, src3 = page table (reference); stores take the value
+		//in src2. Pages that aren't in the table go through the proxy (pageAccessProxy).
+		OP_LOADFROMPAGE,
+		OP_LOAD8FROMPAGE,
+		OP_LOAD16FROMPAGE,
+		OP_STOREATPAGE,
+		OP_STORE8ATPAGE,
+		OP_STORE16ATPAGE,
 
 		OP_ADD64,
 		OP_SUB64,
@@ -176,6 +187,7 @@ namespace Jitter
 		OP_CONDJMP,
 		OP_EXTERNJMP,     //Pass control to another function with same signature (void (*)(void*)) and same input parameter
 		OP_EXTERNJMP_DYN, //Same as above, but destination can be changed at run time, cannot be used in AOT mode
+		OP_EXTERNJMP_REF, //Same as above, destination read from a reference symbol (src1)
 		OP_GOTO,
 		OP_BREAK,
 
@@ -207,6 +219,15 @@ namespace Jitter
 		{
 		}
 
+		//A relative held in a register when a page access calls its proxy: stored before the call if it was
+		//written in the register, reloaded after. Temporaries in caller-saved registers are kept on the stack.
+		struct PAGE_ACCESS_SYNC
+		{
+			SymbolPtr symbol;
+			SymbolPtr reg;
+			bool store = false;
+		};
+
 		OPERATION op;
 		SymbolRefPtr src1;
 		SymbolRefPtr src2;
@@ -214,6 +235,8 @@ namespace Jitter
 		SymbolRefPtr dst;
 		uint32 jmpBlock;
 		CONDITION jmpCondition;
+		uintptr_t pageAccessProxy = 0;
+		std::shared_ptr<std::vector<PAGE_ACCESS_SYNC>> pageAccessSync;
 
 		template <typename F>
 		void VisitOperands(const F& visitor)
@@ -257,6 +280,11 @@ namespace Jitter
 	};
 
 	typedef std::list<STATEMENT> StatementList;
+
+	inline bool IsPageAccessOperation(OPERATION op)
+	{
+		return (op >= OP_LOADFROMPAGE) && (op <= OP_STORE16ATPAGE);
+	}
 
 	std::string ConditionToString(CONDITION);
 	CONDITION NegateCondition(CONDITION);

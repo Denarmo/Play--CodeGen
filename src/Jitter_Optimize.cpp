@@ -1236,6 +1236,7 @@ bool CJitter::CopyPropagation(StatementList& statements)
 
 		//Some operations we can't propagate
 		if(outerStatement.op == OP_RETVAL) continue;
+		if(IsPageAccessOperation(outerStatement.op)) continue;
 
 		CSymbolRef* outerDstSymbol = outerStatement.dst.get();
 		if(outerDstSymbol == NULL) continue;
@@ -1351,6 +1352,7 @@ bool CJitter::CommonExpressionElimination(VERSIONED_STATEMENT_LIST& versionedSta
 		//If this is a statement defining a temporary
 		if(
 		    (statement.op != OP_RETVAL) &&
+		    !IsPageAccessOperation(statement.op) &&
 		    (statement.dst) &&
 		    (statement.dst->GetSymbol()->IsTemporary()))
 		{
@@ -1511,6 +1513,7 @@ bool CJitter::DeadcodeElimination(VERSIONED_STATEMENT_LIST& versionedStatementLi
 	{
 		auto& outerStatement(*outerStatementIterator);
 		const auto& symbolRef(outerStatement.dst);
+		if(IsPageAccessOperation(outerStatement.op)) continue;
 
 		CSymbol* candidate = nullptr;
 		if(symbolRef && symbolRef->GetSymbol()->IsTemporary())

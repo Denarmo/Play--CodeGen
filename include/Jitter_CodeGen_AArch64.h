@@ -24,9 +24,26 @@ namespace Jitter
 		bool CanHold128BitsReturnValueInRegisters() const override;
 		bool SupportsExternalJumps() const override;
 		bool SupportsCmpSelect() const override;
+		bool SupportsPageAccess() const override;
+		bool SupportsFixedFrame() const override
+		{
+			return true;
+		}
+		void SetFixedFrameExit(void* exit) override
+		{
+			m_fixedFrameExit = exit;
+		}
 		uint32 GetPointerSize() const override;
 
+		//Code for a fixed frame: entry(context, code) at offset 0, exit at exitOffset
+		static void GenerateFixedFrame(Framework::CStream&, uint32& exitOffset);
+
 	private:
+		void Emit_FixedFrameExit();
+
+		void* m_fixedFrameExit = nullptr;
+		uint32 m_fixedFrameStackAlloc = 0;
+
 		typedef std::map<uint32, CAArch64Assembler::LABEL> LabelMapType;
 		typedef void (CCodeGen_AArch64::*ConstCodeEmitterType)(const STATEMENT&);
 
@@ -646,6 +663,8 @@ namespace Jitter
 		void Emit_IsRefNull_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_VarVarAny(const STATEMENT&);
+		void Emit_PageAccess(const STATEMENT&);
+		void EmitPageAccessSlowPath(const STATEMENT&, CAArch64Assembler::REGISTER32, CAArch64Assembler::REGISTER32, bool);
 		void Emit_LoadFromRef_Ref_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_Ref_VarVarAny(const STATEMENT&);
 		void Emit_StoreAtRef_VarAny(const STATEMENT&);
@@ -684,6 +703,15 @@ namespace Jitter
 
 		void Emit_ExternJmp(const STATEMENT&);
 		void Emit_ExternJmpDynamic(const STATEMENT&);
+		void Emit_ExternJmpRef(const STATEMENT&);
+
+	public:
+		bool SupportsExternJmpRef() const override
+		{
+			return true;
+		}
+
+	private:
 
 		void Emit_Jmp(const STATEMENT&);
 
