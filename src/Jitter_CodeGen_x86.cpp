@@ -59,8 +59,9 @@ CCodeGen_x86::CONSTMATCHER CCodeGen_x86::g_constMatchers[] =
 	{ OP_CONDJMP, MATCH_NIL, MATCH_MEMORY,   MATCH_MEMORY,   MATCH_NIL, &CCodeGen_x86::Emit_CondJmp_MemMem },
 	{ OP_CONDJMP, MATCH_NIL, MATCH_MEMORY,   MATCH_CONSTANT, MATCH_NIL, &CCodeGen_x86::Emit_CondJmp_MemCst },
 
-	{ OP_CMPSELECT_P1, MATCH_NIL,      MATCH_ANY, MATCH_VARIABLE, MATCH_NIL, &CCodeGen_x86::Emit_CmpSelectP1_AnyVar    },
-	{ OP_CMPSELECT_P2, MATCH_VARIABLE, MATCH_ANY, MATCH_ANY,      MATCH_NIL, &CCodeGen_x86::Emit_CmpSelectP2_VarAnyAny },
+	{ OP_CMPSELECT_P1, MATCH_NIL,      MATCH_ANY,      MATCH_VARIABLE, MATCH_NIL, &CCodeGen_x86::Emit_CmpSelectP1_AnyVar    },
+	{ OP_CMPSELECT_P1, MATCH_NIL,      MATCH_VARIABLE, MATCH_CONSTANT, MATCH_NIL, &CCodeGen_x86::Emit_CmpSelectP1_VarCst    },
+	{ OP_CMPSELECT_P2, MATCH_VARIABLE, MATCH_ANY,      MATCH_ANY,      MATCH_NIL, &CCodeGen_x86::Emit_CmpSelectP2_VarAnyAny },
 
 	{ OP_SELECT, MATCH_VARIABLE, MATCH_VARIABLE, MATCH_ANY, MATCH_ANY, &CCodeGen_x86::Emit_Select_VarVarAnyAny },
 
@@ -1143,6 +1144,16 @@ void CCodeGen_x86::Emit_CmpSelectP1_AnyVar(const STATEMENT& statement)
 	auto src1Reg = PrepareSymbolRegisterUse(src1, CX86Assembler::rDX);
 
 	m_assembler.CmpEd(src1Reg, MakeVariableSymbolAddress(src2));
+}
+
+void CCodeGen_x86::Emit_CmpSelectP1_VarCst(const STATEMENT& statement)
+{
+	auto src1 = statement.src1->GetSymbol().get();
+	auto src2 = statement.src2->GetSymbol().get();
+
+	assert(src2->m_type == SYM_CONSTANT);
+
+	m_assembler.CmpId(MakeVariableSymbolAddress(src1), src2->m_valueLow);
 }
 
 void CCodeGen_x86::Emit_CmpSelectP2_VarAnyAny(const STATEMENT& statement)

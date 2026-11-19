@@ -342,6 +342,34 @@ void CJitter::JumpToRef()
 	InsertStatement(statement);
 }
 
+void CJitter::CallToDynamic(void* branchTarget, void* nextTarget)
+{
+	STATEMENT statement;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src2 = MakeSymbolRef(MakeConstantPtr(reinterpret_cast<uintptr_t>(branchTarget)));
+	statement.src3 = MakeSymbolRef(MakeConstantPtr(reinterpret_cast<uintptr_t>(nextTarget)));
+	statement.op = OP_EXTERNJMP_CALL;
+	InsertStatement(statement);
+}
+
+void CJitter::CallToRef(void* nextTarget)
+{
+	STATEMENT statement;
+	statement.src2 = MakeSymbolRef(m_shadow.Pull());
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(MakeConstantPtr(reinterpret_cast<uintptr_t>(nextTarget)));
+	statement.op = OP_EXTERNJMP_CALL_REF;
+	InsertStatement(statement);
+}
+
+void CJitter::CheckRasReturn()
+{
+	STATEMENT statement;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.op = OP_EXTERNJMP_RAS_CHECK;
+	InsertStatement(statement);
+}
+
 void CJitter::Lookup(uint32* table)
 {
 	throw std::exception();
@@ -467,6 +495,11 @@ void CJitter::Xor()
 void CJitter::PushRelRef(size_t offset)
 {
 	m_shadow.Push(MakeSymbol(SYM_REL_REFERENCE, static_cast<uint32>(offset)));
+}
+
+void CJitter::PushCstPtr(uintptr_t value)
+{
+	m_shadow.Push(MakeConstantPtr(value));
 }
 
 void CJitter::PushRelAddrRef(size_t offset)
@@ -599,7 +632,7 @@ bool CJitter::SupportsPageAccess() const
 	return m_codeGen->SupportsPageAccess();
 }
 
-void CJitter::LoadFromPage(uint32 size, void* proxy)
+void CJitter::LoadFromPage(uint32 size, void* proxy, uint32 pageLookupOffset)
 {
 	auto tempSym = MakeSymbol(SYM_TEMPORARY, m_nextTemporary++);
 
@@ -618,6 +651,7 @@ void CJitter::LoadFromPage(uint32 size, void* proxy)
 		break;
 	}
 	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
 	statement.src1 = MakeSymbolRef(m_shadow.Pull());
 	statement.src3 = MakeSymbolRef(m_shadow.Pull());
 	statement.dst = MakeSymbolRef(tempSym);
@@ -626,7 +660,7 @@ void CJitter::LoadFromPage(uint32 size, void* proxy)
 	m_shadow.Push(tempSym);
 }
 
-void CJitter::StoreAtPage(uint32 size, void* proxy)
+void CJitter::StoreAtPage(uint32 size, void* proxy, uint32 pageLookupOffset)
 {
 	STATEMENT statement;
 	switch(size)
@@ -643,6 +677,91 @@ void CJitter::StoreAtPage(uint32 size, void* proxy)
 		break;
 	}
 	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src2 = MakeSymbolRef(m_shadow.Pull());
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	InsertStatement(statement);
+}
+
+void CJitter::Load64FromPage(void* proxy, uint32 pageLookupOffset)
+{
+	auto tempSym = MakeSymbol(SYM_TEMPORARY64, m_nextTemporary++);
+
+	STATEMENT statement;
+	statement.op = OP_LOAD64FROMPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	statement.dst = MakeSymbolRef(tempSym);
+	InsertStatement(statement);
+
+	m_shadow.Push(tempSym);
+}
+
+void CJitter::Store64AtPage(void* proxy, uint32 pageLookupOffset)
+{
+	STATEMENT statement;
+	statement.op = OP_STORE64ATPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src2 = MakeSymbolRef(m_shadow.Pull());
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	InsertStatement(statement);
+}
+
+void CJitter::MD_LoadFromPage(void* proxy, uint32 pageLookupOffset)
+{
+	auto tempSym = MakeSymbol(SYM_TEMPORARY128, m_nextTemporary++);
+
+	STATEMENT statement;
+	statement.op = OP_MD_LOADFROMPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	statement.dst = MakeSymbolRef(tempSym);
+	InsertStatement(statement);
+
+	m_shadow.Push(tempSym);
+}
+
+void CJitter::MD_StoreAtPage(void* proxy, uint32 pageLookupOffset)
+{
+	STATEMENT statement;
+	statement.op = OP_MD_STOREATPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src2 = MakeSymbolRef(m_shadow.Pull());
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	InsertStatement(statement);
+}
+
+void CJitter::FP_LoadFromPage(void* proxy, uint32 pageLookupOffset)
+{
+	auto tempSym = MakeSymbol(SYM_FP_TEMPORARY32, m_nextTemporary++);
+
+	STATEMENT statement;
+	statement.op = OP_FP_LOADFROMPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
+	statement.src1 = MakeSymbolRef(m_shadow.Pull());
+	statement.src3 = MakeSymbolRef(m_shadow.Pull());
+	statement.dst = MakeSymbolRef(tempSym);
+	InsertStatement(statement);
+
+	m_shadow.Push(tempSym);
+}
+
+void CJitter::FP_StoreAtPage(void* proxy, uint32 pageLookupOffset)
+{
+	STATEMENT statement;
+	statement.op = OP_FP_STOREATPAGE;
+	statement.pageAccessProxy = reinterpret_cast<uintptr_t>(proxy);
+	statement.pageLookupOffset = pageLookupOffset;
 	statement.src2 = MakeSymbolRef(m_shadow.Pull());
 	statement.src1 = MakeSymbolRef(m_shadow.Pull());
 	statement.src3 = MakeSymbolRef(m_shadow.Pull());

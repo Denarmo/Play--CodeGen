@@ -123,6 +123,20 @@ void CCodeGen_AArch64::Emit_Fpu_VarVarVar(const STATEMENT& statement)
 	CommitSymbolRegisterFp(dst, dstReg);
 }
 
+void CCodeGen_AArch64::Emit_Fp32_Mov_RegReg(const STATEMENT& statement)
+{
+	auto dst = statement.dst->GetSymbol().get();
+	auto src1 = statement.src1->GetSymbol().get();
+
+	assert(dst->m_type == SYM_FP_REGISTER32);
+	assert(src1->m_type == SYM_FP_REGISTER32);
+
+	if(dst->m_valueLow != src1->m_valueLow)
+	{
+		m_assembler.Mov(g_registersMd[dst->m_valueLow], g_registersMd[src1->m_valueLow]);
+	}
+}
+
 void CCodeGen_AArch64::Emit_Fp32_Mov_RegMem(const STATEMENT& statement)
 {
 	auto dst = statement.dst->GetSymbol().get();
@@ -141,6 +155,16 @@ void CCodeGen_AArch64::Emit_Fp32_Mov_MemReg(const STATEMENT& statement)
 	assert(src1->m_type == SYM_FP_REGISTER32);
 
 	StoreRegisterInMemoryFp32(dst, g_registersMd[src1->m_valueLow]);
+}
+
+void CCodeGen_AArch64::Emit_Fp32_Mov_MemMem(const STATEMENT& statement)
+{
+	auto dst = statement.dst->GetSymbol().get();
+	auto src1 = statement.src1->GetSymbol().get();
+
+	auto tmpReg = GetNextTempRegisterMd();
+	LoadMemoryFp32InRegister(tmpReg, src1);
+	StoreRegisterInMemoryFp32(dst, tmpReg);
 }
 
 void CCodeGen_AArch64::Emit_Fp32_LdCst_RegCst(const STATEMENT& statement)
@@ -336,8 +360,10 @@ CCodeGen_AArch64::CONSTMATCHER CCodeGen_AArch64::g_fpuConstMatchers[] =
 	{ OP_FP_TOSINGLE_I32,    MATCH_FP_VARIABLE32,     MATCH_FP_VARIABLE32,   MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp_ToSingleI32_VarVar       },
 	{ OP_FP_TOINT32_TRUNC_S, MATCH_FP_VARIABLE32,     MATCH_FP_VARIABLE32,   MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp_ToInt32TruncS_VarVar     },
 
+	{ OP_MOV,                MATCH_FP_REGISTER32,     MATCH_FP_REGISTER32,   MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_Mov_RegReg             },
 	{ OP_MOV,                MATCH_FP_REGISTER32,     MATCH_FP_MEMORY32,     MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_Mov_RegMem             },
 	{ OP_MOV,                MATCH_FP_MEMORY32,       MATCH_FP_REGISTER32,   MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_Mov_MemReg             },
+	{ OP_MOV,                MATCH_FP_MEMORY32,       MATCH_FP_MEMORY32,     MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_Mov_MemMem             },
 	{ OP_FP_LDCST,           MATCH_FP_REGISTER32,     MATCH_CONSTANT,        MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_LdCst_RegCst           },
 	{ OP_FP_LDCST,           MATCH_FP_TEMPORARY32,    MATCH_CONSTANT,        MATCH_NIL,            MATCH_NIL, &CCodeGen_AArch64::Emit_Fp32_LdCst_TmpCst           },
 

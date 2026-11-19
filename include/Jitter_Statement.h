@@ -52,9 +52,15 @@ namespace Jitter
 		OP_LOADFROMPAGE,
 		OP_LOAD8FROMPAGE,
 		OP_LOAD16FROMPAGE,
+		OP_LOAD64FROMPAGE,
+		OP_MD_LOADFROMPAGE,
+		OP_FP_LOADFROMPAGE,
 		OP_STOREATPAGE,
 		OP_STORE8ATPAGE,
 		OP_STORE16ATPAGE,
+		OP_STORE64ATPAGE,
+		OP_MD_STOREATPAGE,
+		OP_FP_STOREATPAGE,
 
 		OP_ADD64,
 		OP_SUB64,
@@ -185,9 +191,12 @@ namespace Jitter
 		OP_RETVAL,
 		OP_JMP,
 		OP_CONDJMP,
-		OP_EXTERNJMP,     //Pass control to another function with same signature (void (*)(void*)) and same input parameter
-		OP_EXTERNJMP_DYN, //Same as above, but destination can be changed at run time, cannot be used in AOT mode
-		OP_EXTERNJMP_REF, //Same as above, destination read from a reference symbol (src1)
+		OP_EXTERNJMP,           //Pass control to another function with same signature (void (*)(void*)) and same input parameter
+		OP_EXTERNJMP_DYN,       //Same as above, but destination can be changed at run time, cannot be used in AOT mode
+		OP_EXTERNJMP_REF,       //Same as above, destination read from a reference symbol (src1)
+		OP_EXTERNJMP_CALL,      //Call via hardware RAS: src1=expectedReturnPC, src2=branchTrampoline, src3=nextTrampoline
+		OP_EXTERNJMP_CALL_REF,  //Indirect call via hardware RAS: src1=targetRef, src2=expectedReturnPC, src3=nextTrampoline
+		OP_EXTERNJMP_RAS_CHECK, //Check hardware RAS for return PC (src1); RET on hit, fall through on miss
 		OP_GOTO,
 		OP_BREAK,
 
@@ -236,6 +245,7 @@ namespace Jitter
 		uint32 jmpBlock;
 		CONDITION jmpCondition;
 		uintptr_t pageAccessProxy = 0;
+		uint32 pageLookupOffset = 0;
 		std::shared_ptr<std::vector<PAGE_ACCESS_SYNC>> pageAccessSync;
 
 		template <typename F>
@@ -283,7 +293,7 @@ namespace Jitter
 
 	inline bool IsPageAccessOperation(OPERATION op)
 	{
-		return (op >= OP_LOADFROMPAGE) && (op <= OP_STORE16ATPAGE);
+		return (op >= OP_LOADFROMPAGE) && (op <= OP_FP_STOREATPAGE);
 	}
 
 	std::string ConditionToString(CONDITION);

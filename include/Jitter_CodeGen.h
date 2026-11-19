@@ -17,6 +17,7 @@ namespace Jitter
 			NATIVE_POINTER,
 			ARMV7_LOAD_HALF,
 			ARMV8_PCRELATIVE,
+			ARMV8_MOVZ_MOVK_64,
 		};
 
 		typedef std::function<void(uintptr_t, uint32, SYMBOL_REF_TYPE)> ExternalSymbolReferencedHandler;
@@ -28,6 +29,10 @@ namespace Jitter
 
 		virtual void GenerateCode(const StatementList&, unsigned int) = 0;
 		virtual unsigned int GetAvailableRegisterCount() const = 0;
+		virtual unsigned int GetAvailableCallerSavedRegisterCount() const
+		{
+			return 0;
+		}
 		virtual unsigned int GetAvailableMdRegisterCount() const = 0;
 		virtual bool Has128BitsCallOperands() const = 0;
 		virtual bool CanHold128BitsReturnValueInRegisters() const = 0;
@@ -48,6 +53,9 @@ namespace Jitter
 			return false;
 		}
 		virtual void SetFixedFrameExit(void*)
+		{
+		}
+		virtual void SetFixedFrameRamBasePinned(bool)
 		{
 		}
 		virtual void RegisterExternalSymbols(CObjectFile*) const = 0;

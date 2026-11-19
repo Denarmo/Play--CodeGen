@@ -141,11 +141,40 @@ CAArch64Assembler::REGISTERMD CCodeGen_AArch64::PrepareLiteralRegisterMd(const L
 	{
 		if(m_tempRegisterMdLiteral[i] == literalPtr)
 		{
+			m_tempMdUsedMask |= (1U << i);
 			return g_tempRegistersMd[i];
 		}
 	}
-	auto result = g_tempRegistersMd[m_nextTempRegisterMd];
-	m_tempRegisterMdLiteral[m_nextTempRegisterMd] = literalPtr;
+	int chosen = -1;
+	//Prefer an unused slot without a cached literal first, then any unused slot.
+	for(int k = 0; k < MAX_TEMP_MD_REGS; k++)
+	{
+		int i = (m_nextTempRegisterMd + k) % MAX_TEMP_MD_REGS;
+		if(!(m_tempMdUsedMask & (1U << i)) && m_tempRegisterMdLiteral[i] == nullptr)
+		{
+			chosen = i;
+			break;
+		}
+	}
+	if(chosen < 0)
+	{
+		for(int k = 0; k < MAX_TEMP_MD_REGS; k++)
+		{
+			int i = (m_nextTempRegisterMd + k) % MAX_TEMP_MD_REGS;
+			if(!(m_tempMdUsedMask & (1U << i)))
+			{
+				chosen = i;
+				break;
+			}
+		}
+	}
+	if(chosen < 0)
+	{
+		chosen = static_cast<int>(m_nextTempRegisterMd);
+	}
+	auto result = g_tempRegistersMd[chosen];
+	m_tempRegisterMdLiteral[chosen] = literalPtr;
+	m_tempMdUsedMask |= (1U << chosen);
 	if(literalPtr == &g_fpClampMask2)
 	{
 		m_assembler.Mvni_4s(result, 0x80, CAArch64Assembler::MOVI_4S_IMM_SHIFT_LSL16);
@@ -154,8 +183,7 @@ CAArch64Assembler::REGISTERMD CCodeGen_AArch64::PrepareLiteralRegisterMd(const L
 	{
 		m_assembler.Ldr_Pc(result, *literalPtr);
 	}
-	m_nextTempRegisterMd++;
-	m_nextTempRegisterMd %= MAX_TEMP_MD_REGS;
+	m_nextTempRegisterMd = static_cast<uint32>((chosen + 1) % MAX_TEMP_MD_REGS);
 	return result;
 }
 

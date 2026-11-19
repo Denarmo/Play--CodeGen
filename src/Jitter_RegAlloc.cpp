@@ -42,7 +42,29 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 
 		MarkAliasedSymbols(basicBlock, allocRange, symbolRegAllocs);
 
-		AssociateSymbolsToRegisters(symbolRegAllocs);
+		bool rangeHasCall = false;
+		bool rangeHasRetval = false;
+		for(const auto& statementInfo : ConstIndexedStatementList(basicBlock.statements))
+		{
+			const auto& idx = statementInfo.index;
+			if(idx < allocRange.first) continue;
+			if(idx > allocRange.second) break;
+			OPERATION op = statementInfo.statement.op;
+			if((op == OP_CALL) || (op == OP_PARAM) || (op == OP_PARAM_RET))
+			{
+				rangeHasCall = true;
+				break;
+			}
+			if(op == OP_RETVAL)
+			{
+				rangeHasRetval = true;
+			}
+		}
+
+		//OP_RETVAL reads return registers (w0/x1) at the start of the range, so keep w3..w7 (first 5 caller-saved)
+		//available in post-call ranges while reserving w0..w2 for ranges with neither call nor retval.
+		unsigned int maxCallerSaved = rangeHasCall ? 0U : (rangeHasRetval ? 5U : m_codeGen->GetAvailableCallerSavedRegisterCount());
+		AssociateSymbolsToRegisters(symbolRegAllocs, maxCallerSaved);
 
 		//Replace all references to symbols by references to allocated registers
 		for(const auto& statementInfo : IndexedStatementList(basicBlock.statements))
@@ -84,6 +106,13 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 				const auto& symbol = symbolRegAllocPair.first;
 				const auto& symbolRegAlloc = symbolRegAllocPair.second;
 				if(symbolRegAlloc.registerId == -1) continue;
+				if((statementIdx < symbolRegAlloc.liveStart) || (statementIdx > symbolRegAlloc.liveEnd)) continue;
+				if(symbol->IsTemporary() && (statementIdx == symbolRegAlloc.liveStart) &&
+				   (symbolRegAlloc.firstDef == statementIdx) && (symbolRegAlloc.firstUse != statementIdx))
+				{
+					//Defined by this page access itself; nothing live in the register before the call.
+					continue;
+				}
 				STATEMENT::PAGE_ACCESS_SYNC entry;
 				entry.symbol = symbol;
 				entry.reg = symbolTable.MakeSymbol(symbolRegAlloc.registerType, symbolRegAlloc.registerId);
@@ -94,7 +123,7 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 			statement.pageAccessSync = std::move(sync);
 		}
 
-		//Prepare load and spills
+		//Prepare load and spills at exact live-range boundaries so registers can be reused across disjoint intervals
 		for(const auto& symbolRegAllocPair : symbolRegAllocs)
 		{
 			const auto& symbol = symbolRegAllocPair.first;
@@ -103,10 +132,7 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 			//Check if it's actually allocated
 			if(symbolRegAlloc.registerId == -1) continue;
 
-			//firstUse == -1 means it is written to but never used afterwards in this block
-
-			//Do we need to load register at the beginning?
-			//If symbol is read and we use this symbol before we define it, so we need to load it first
+			//Do we need to load register before first use?
 			if((symbolRegAlloc.firstUse != -1) && (symbolRegAlloc.firstUse <= symbolRegAlloc.firstDef))
 			{
 				STATEMENT statement;
@@ -115,10 +141,10 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 				    symbolTable.MakeSymbol(symbolRegAlloc.registerType, symbolRegAlloc.registerId));
 				statement.src1 = std::make_shared<CSymbolRef>(symbol);
 
-				loadStatements.insert(std::make_pair(allocRange.first, statement));
+				loadStatements.insert(std::make_pair(symbolRegAlloc.liveStart, statement));
 			}
 
-			//If symbol is defined, we need to save it at the end
+			//If symbol is defined, save it at the end of its live range
 			//Exception: Temporaries can be discarded if we're in the last range of the block
 			bool deadTemporary = symbol->IsTemporary() && isLastRange;
 			if(!deadTemporary && (symbolRegAlloc.firstDef != -1))
@@ -129,7 +155,7 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 				statement.src1 = std::make_shared<CSymbolRef>(
 				    symbolTable.MakeSymbol(symbolRegAlloc.registerType, symbolRegAlloc.registerId));
 
-				spillStatements.insert(std::make_pair(allocRange.second, statement));
+				spillStatements.insert(std::make_pair(symbolRegAlloc.liveEnd, statement));
 			}
 		}
 	}
@@ -166,7 +192,10 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 			    (statement.op != OP_CALL) &&
 			    (statement.op != OP_EXTERNJMP) &&
 			    (statement.op != OP_EXTERNJMP_DYN) &&
-			    (statement.op != OP_EXTERNJMP_REF))
+			    (statement.op != OP_EXTERNJMP_REF) &&
+			    (statement.op != OP_EXTERNJMP_CALL) &&
+			    (statement.op != OP_EXTERNJMP_CALL_REF) &&
+			    (statement.op != OP_EXTERNJMP_RAS_CHECK))
 			{
 				statementIterator++;
 			}
@@ -174,20 +203,7 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 		}
 	}
 
-	//Loads
-	for(const auto& loadPoint : loadPoints)
-	{
-		unsigned int statementIndex = loadPoint.first;
-		for(auto statementIterator = loadStatements.lower_bound(statementIndex);
-		    statementIterator != loadStatements.upper_bound(statementIndex);
-		    statementIterator++)
-		{
-			const auto& statement(statementIterator->second);
-			basicBlock.statements.insert(loadPoint.second, statement);
-		}
-	}
-
-	//Spills
+	//Insert spills BEFORE loads so at a shared boundary (spill of k-1, load of k) the old register value is saved before the new one is loaded
 	for(const auto& spillPoint : spillPoints)
 	{
 		unsigned int statementIndex = spillPoint.first;
@@ -200,34 +216,37 @@ void CJitter::AllocateRegisters(BASIC_BLOCK& basicBlock)
 		}
 	}
 
+	for(const auto& loadPoint : loadPoints)
+	{
+		unsigned int statementIndex = loadPoint.first;
+		for(auto statementIterator = loadStatements.lower_bound(statementIndex);
+		    statementIterator != loadStatements.upper_bound(statementIndex);
+		    statementIterator++)
+		{
+			const auto& statement(statementIterator->second);
+			basicBlock.statements.insert(loadPoint.second, statement);
+		}
+	}
+
 #ifdef DUMP_STATEMENTS
 	DumpStatementList(basicBlock.statements);
 	std::cout << std::endl;
 #endif
 }
 
-void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs) const
+void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs, unsigned int maxCallerSaved) const
 {
 	//Some notes:
 	//- MD and FP registers are lumped together since MD registers are used for both
 	//  MD and FP operations on all of our target platforms.
+	//- Intervals are strictly disjoint (endA < startB) so two symbols with non-overlapping
+	//  live ranges safely share the same hardware register.
 
-	std::multimap<SYM_TYPE, unsigned int> availableRegisters;
-	{
-		unsigned int regCount = m_codeGen->GetAvailableRegisterCount();
-		for(unsigned int i = 0; i < regCount; i++)
-		{
-			availableRegisters.insert(std::make_pair(SYM_REGISTER, i));
-		}
-	}
-
-	{
-		unsigned int regCount = m_codeGen->GetAvailableMdRegisterCount();
-		for(unsigned int i = 0; i < regCount; i++)
-		{
-			availableRegisters.insert(std::make_pair(SYM_REGISTER128, i));
-		}
-	}
+	const unsigned int callerSavedAvail = std::min(maxCallerSaved, m_codeGen->GetAvailableCallerSavedRegisterCount());
+	const unsigned int gpRegCount = m_codeGen->GetAvailableRegisterCount() + callerSavedAvail;
+	const unsigned int mdRegCount = m_codeGen->GetAvailableMdRegisterCount();
+	std::vector<std::vector<std::pair<unsigned int, unsigned int>>> gpIntervals(gpRegCount);
+	std::vector<std::vector<std::pair<unsigned int, unsigned int>>> mdIntervals(mdRegCount);
 
 	auto isRegisterAllocatable =
 	    [](SYM_TYPE symbolType) {
@@ -237,7 +256,7 @@ void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs) c
 		           (symbolType == SYM_RELATIVE128) || (symbolType == SYM_TEMPORARY128);
 	    };
 
-	//Sort symbols by usage count
+	//Sort symbols by register-savings weight (temporaries save both store and load)
 	std::list<SymbolRegAllocInfo::value_type*> sortedSymbols;
 	for(auto& symbolRegAllocPair : symbolRegAllocs)
 	{
@@ -245,6 +264,9 @@ void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs) c
 		const auto& symbolRegAlloc(symbolRegAllocPair.second);
 		if(!isRegisterAllocatable(symbol->m_type)) continue;
 		if(symbolRegAlloc.aliased) continue;
+		//A relative touched only once (single read or single write, e.g. 64-bit sign-ext half)
+		//still needs 1 load or 1 store if register-allocated, gaining nothing while consuming a register.
+		if(!symbol->IsTemporary() && (symbolRegAlloc.useCount <= 1)) continue;
 		sortedSymbols.push_back(&symbolRegAllocPair);
 	}
 	sortedSymbols.sort(
@@ -253,7 +275,9 @@ void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs) c
 		    const auto& symbol2(symbolRegAllocPair2->first);
 		    const auto& symbolRegAlloc1(symbolRegAllocPair1->second);
 		    const auto& symbolRegAlloc2(symbolRegAllocPair2->second);
-		    if(symbolRegAlloc1.useCount == symbolRegAlloc2.useCount)
+		    unsigned int weight1 = symbolRegAlloc1.useCount + (symbol1->IsTemporary() ? 1U : 0U);
+		    unsigned int weight2 = symbolRegAlloc2.useCount + (symbol2->IsTemporary() ? 1U : 0U);
+		    if(weight1 == weight2)
 		    {
 			    if(symbol1->m_type == symbol2->m_type)
 			    {
@@ -266,50 +290,63 @@ void CJitter::AssociateSymbolsToRegisters(SymbolRegAllocInfo& symbolRegAllocs) c
 		    }
 		    else
 		    {
-			    return symbolRegAlloc1.useCount > symbolRegAlloc2.useCount;
+			    return weight1 > weight2;
 		    }
 	    });
 
+	auto tryAssignRegister = [](std::vector<std::vector<std::pair<unsigned int, unsigned int>>>& regIntervals,
+	                            unsigned int liveStart, unsigned int liveEnd) -> int {
+		for(unsigned int r = 0; r < regIntervals.size(); r++)
+		{
+			bool conflict = false;
+			for(const auto& iv : regIntervals[r])
+			{
+				if(!(iv.second < liveStart || liveEnd < iv.first))
+				{
+					conflict = true;
+					break;
+				}
+			}
+			if(!conflict)
+			{
+				regIntervals[r].push_back({liveStart, liveEnd});
+				return static_cast<int>(r);
+			}
+		}
+		return -1;
+	};
+
 	for(auto& symbolRegAllocPair : sortedSymbols)
 	{
-		if(availableRegisters.empty()) break;
-
 		const auto& symbol = symbolRegAllocPair->first;
 		auto& symbolRegAlloc = symbolRegAllocPair->second;
 
-		//Find suitable register for this symbol
-		auto registerIterator = std::end(availableRegisters);
-		auto registerIteratorEnd = std::end(availableRegisters);
+		int assigned = -1;
 		auto registerSymbolType = SYM_REGISTER;
 		if((symbol->m_type == SYM_RELATIVE) || (symbol->m_type == SYM_TEMPORARY))
 		{
-			registerIterator = availableRegisters.lower_bound(SYM_REGISTER);
-			registerIteratorEnd = availableRegisters.upper_bound(SYM_REGISTER);
+			assigned = tryAssignRegister(gpIntervals, symbolRegAlloc.liveStart, symbolRegAlloc.liveEnd);
 			registerSymbolType = SYM_REGISTER;
 		}
 		else if((symbol->m_type == SYM_REL_REFERENCE) || (symbol->m_type == SYM_TMP_REFERENCE))
 		{
-			registerIterator = availableRegisters.lower_bound(SYM_REGISTER);
-			registerIteratorEnd = availableRegisters.upper_bound(SYM_REGISTER);
+			assigned = tryAssignRegister(gpIntervals, symbolRegAlloc.liveStart, symbolRegAlloc.liveEnd);
 			registerSymbolType = SYM_REG_REFERENCE;
 		}
 		else if((symbol->m_type == SYM_FP_RELATIVE32) || (symbol->m_type == SYM_FP_TEMPORARY32))
 		{
-			registerIterator = availableRegisters.lower_bound(SYM_REGISTER128);
-			registerIteratorEnd = availableRegisters.upper_bound(SYM_REGISTER128);
+			assigned = tryAssignRegister(mdIntervals, symbolRegAlloc.liveStart, symbolRegAlloc.liveEnd);
 			registerSymbolType = SYM_FP_REGISTER32;
 		}
 		else if((symbol->m_type == SYM_RELATIVE128) || (symbol->m_type == SYM_TEMPORARY128))
 		{
-			registerIterator = availableRegisters.lower_bound(SYM_REGISTER128);
-			registerIteratorEnd = availableRegisters.upper_bound(SYM_REGISTER128);
+			assigned = tryAssignRegister(mdIntervals, symbolRegAlloc.liveStart, symbolRegAlloc.liveEnd);
 			registerSymbolType = SYM_REGISTER128;
 		}
-		if(registerIterator != registerIteratorEnd)
+		if(assigned >= 0)
 		{
 			symbolRegAlloc.registerType = registerSymbolType;
-			symbolRegAlloc.registerId = registerIterator->second;
-			availableRegisters.erase(registerIterator);
+			symbolRegAlloc.registerId = static_cast<unsigned int>(assigned);
 		}
 	}
 }
@@ -366,11 +403,36 @@ void CJitter::ComputeLivenessForRange(const BASIC_BLOCK& basicBlock, const Alloc
 			    {
 				    symbolRegAlloc.firstUse = statementIdx;
 			    }
-			    if((symbolRegAlloc.lastUse == -1) || (statementIdx > symbolRegAlloc.lastUse))
+			    unsigned int effectiveLastUse = statementIdx;
+			    //OP_PARAM/OP_PARAM_RET defer reading their register operand until the OP_CALL at allocRange.second.
+			    if((statement.op == OP_PARAM) || (statement.op == OP_PARAM_RET))
 			    {
-				    symbolRegAlloc.lastUse = statementIdx;
+				    effectiveLastUse = allocRange.second;
+			    }
+			    if((symbolRegAlloc.lastUse == -1) || (effectiveLastUse > symbolRegAlloc.lastUse))
+			    {
+				    symbolRegAlloc.lastUse = effectiveLastUse;
 			    }
 		    });
+	}
+
+	for(auto& symbolRegAllocPair : symbolRegAllocs)
+	{
+		auto& info = symbolRegAllocPair.second;
+		unsigned int minIdx = allocRange.second;
+		unsigned int maxIdx = allocRange.first;
+		if(info.firstUse != -1)
+		{
+			minIdx = std::min(minIdx, info.firstUse);
+			maxIdx = std::max(maxIdx, info.lastUse);
+		}
+		if(info.firstDef != -1)
+		{
+			minIdx = std::min(minIdx, info.firstDef);
+			maxIdx = std::max(maxIdx, info.lastDef);
+		}
+		info.liveStart = minIdx;
+		info.liveEnd = maxIdx;
 	}
 }
 

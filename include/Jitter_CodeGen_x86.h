@@ -642,6 +642,7 @@ namespace Jitter
 
 		//CMPSELECT
 		void Emit_CmpSelectP1_AnyVar(const STATEMENT&);
+		void Emit_CmpSelectP1_VarCst(const STATEMENT&);
 		void Emit_CmpSelectP2_VarAnyAny(const STATEMENT&);
 
 		//MERGETO64
@@ -706,8 +707,10 @@ namespace Jitter
 		template <typename>
 		void Emit_Fp32_SingleOp_MemVar(const STATEMENT&);
 
+		void Emit_Fp32_Mov_RegReg(const STATEMENT&);
 		void Emit_Fp32_Mov_RegMem(const STATEMENT&);
 		void Emit_Fp32_Mov_MemReg(const STATEMENT&);
+		void Emit_Fp32_Mov_MemMem(const STATEMENT&);
 		void Emit_Fp32_LdCst_RegCst(const STATEMENT&);
 		void Emit_Fp_Sse_SetRoundingMode_Cst(const STATEMENT&);
 
@@ -800,8 +803,10 @@ namespace Jitter
 		template <typename>
 		void Emit_Fp32_Avx_VarVarVar(const STATEMENT&);
 
+		void Emit_Fp32_Avx_Mov_RegReg(const STATEMENT&);
 		void Emit_Fp32_Avx_Mov_RegMem(const STATEMENT&);
 		void Emit_Fp32_Avx_Mov_MemReg(const STATEMENT&);
+		void Emit_Fp32_Avx_Mov_MemMem(const STATEMENT&);
 		void Emit_Fp32_Avx_LdCst_RegCst(const STATEMENT&);
 		void Emit_Fp_Avx_SetRoundingMode_Cst(const STATEMENT&);
 

@@ -51,6 +51,17 @@ void CAArch64Assembler::CreateCompareBranchLabelReference(LABEL label, CONDITION
 	m_labelReferences.insert(std::make_pair(label, reference));
 }
 
+void CAArch64Assembler::CreateTestBitBranchLabelReference(LABEL label, CONDITION condition, REGISTER32 tbRegister, uint8 bit)
+{
+	LABELREF reference;
+	reference.offset = static_cast<size_t>(m_stream->Tell());
+	reference.condition = condition;
+	reference.tbz = true;
+	reference.tbBit = bit;
+	reference.cbRegister = tbRegister;
+	m_labelReferences.insert(std::make_pair(label, reference));
+}
+
 void CAArch64Assembler::ResolveLabelReferences()
 {
 	for(const auto& labelReferencePair : m_labelReferences)
@@ -73,7 +84,18 @@ void CAArch64Assembler::ResolveLabelReferences()
 		}
 		else
 		{
-			if(labelReference.cbz || labelReference.cbz64)
+			if(labelReference.tbz)
+			{
+				assert((labelReference.condition == CONDITION_EQ) || (labelReference.condition == CONDITION_NE));
+				assert(labelReference.tbBit < 32);
+				assert(offset >= -8192 && offset < 8192);
+				uint32 opcode = (labelReference.condition == CONDITION_EQ) ? 0x36000000U : 0x37000000U;
+				opcode |= static_cast<uint32>(labelReference.tbBit) << 19;
+				opcode |= static_cast<uint32>(offset & 0x3FFF) << 5;
+				opcode |= labelReference.cbRegister;
+				WriteWord(opcode);
+			}
+			else if(labelReference.cbz || labelReference.cbz64)
 			{
 				assert((labelReference.condition == CONDITION_EQ) || (labelReference.condition == CONDITION_NE));
 				uint32 opcode = [&labelReference]() {
@@ -157,6 +179,15 @@ void CAArch64Assembler::Add(REGISTER64 rd, REGISTER64 rn, uint16 imm, ADDSUB_IMM
 	WriteAddSubOpImm(0x91000000, shift, imm, rn, rd);
 }
 
+void CAArch64Assembler::Add_Uxtw(REGISTER64 rd, REGISTER64 rn, REGISTER32 rm)
+{
+	uint32 opcode = 0x8B204000;
+	opcode |= (rd << 0);
+	opcode |= (rn << 5);
+	opcode |= (rm << 16);
+	WriteWord(opcode);
+}
+
 void CAArch64Assembler::Add_4s(REGISTERMD rd, REGISTERMD rn, REGISTERMD rm)
 {
 	uint32 opcode = 0x4EA08400;
@@ -205,6 +236,11 @@ void CAArch64Assembler::And(REGISTER64 rd, REGISTER64 rn, REGISTER64 rm)
 void CAArch64Assembler::And(REGISTER32 rd, REGISTER32 rn, uint8 n, uint8 immr, uint8 imms)
 {
 	WriteLogicalOpImm(0x12000000, n, immr, imms, rn, rd);
+}
+
+void CAArch64Assembler::And(REGISTER64 rd, REGISTER64 rn, uint8 n, uint8 immr, uint8 imms)
+{
+	WriteLogicalOpImm(0x92000000, n, immr, imms, rn, rd);
 }
 
 void CAArch64Assembler::And_16b(REGISTERMD rd, REGISTERMD rn, REGISTERMD rm)
@@ -430,6 +466,16 @@ void CAArch64Assembler::Cmp(REGISTER64 rn, uint16 imm, ADDSUB_IMM_SHIFT_TYPE shi
 void CAArch64Assembler::Csel(REGISTER32 rd, REGISTER32 rn, REGISTER32 rm, CONDITION condition)
 {
 	uint32 opcode = 0x1A800000;
+	opcode |= (rd << 0);
+	opcode |= (rn << 5);
+	opcode |= (condition << 12);
+	opcode |= (rm << 16);
+	WriteWord(opcode);
+}
+
+void CAArch64Assembler::Csel(REGISTER64 rd, REGISTER64 rn, REGISTER64 rm, CONDITION condition)
+{
+	uint32 opcode = 0x9A800000;
 	opcode |= (rd << 0);
 	opcode |= (rn << 5);
 	opcode |= (condition << 12);
@@ -792,9 +838,9 @@ void CAArch64Assembler::Ldr(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0xB9400000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Ldr(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Ldr(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0xB8606800;
+	uint32 opcode = uxtw ? 0xB8604800 : 0xB8606800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -810,9 +856,9 @@ void CAArch64Assembler::Ldr(REGISTER64 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0xF9400000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Ldr(REGISTER64 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Ldr(REGISTER64 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0xF8606800;
+	uint32 opcode = uxtw ? 0xF8604800 : 0xF8606800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -827,9 +873,9 @@ void CAArch64Assembler::Ldrb(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0x39400000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Ldrb(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Ldrb(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0x38606800;
+	uint32 opcode = uxtw ? 0x38604800 : 0x38606800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -845,9 +891,9 @@ void CAArch64Assembler::Ldrh(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0x79400000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Ldrh(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Ldrh(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0x78606800;
+	uint32 opcode = uxtw ? 0x78604800 : 0x78606800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -882,6 +928,25 @@ void CAArch64Assembler::Ldr_1s(REGISTERMD rt, REGISTER64 rn, uint32 offset)
 	uint32 scaledOffset = offset / 4;
 	assert(scaledOffset < 0x1000);
 	WriteLoadStoreOpImm(0xBD400000, scaledOffset, rn, rt);
+}
+
+void CAArch64Assembler::Ldr_1s_Uxtw(REGISTERMD rt, REGISTER64 rn, REGISTER32 rm)
+{
+	uint32 opcode = 0xBC604800;
+	opcode |= (rt << 0);
+	opcode |= (rn << 5);
+	opcode |= (rm << 16);
+	WriteWord(opcode);
+}
+
+void CAArch64Assembler::Adr(REGISTER64 rd, int32 byteOffset)
+{
+	assert(byteOffset >= -(1 << 20) && byteOffset < (1 << 20));
+	uint32 uimm = static_cast<uint32>(byteOffset);
+	uint32 immlo = uimm & 0x3U;
+	uint32 immhi = (uimm >> 2) & 0x7FFFFU;
+	uint32 opcode = 0x10000000U | (immlo << 29) | (immhi << 5) | static_cast<uint32>(rd);
+	WriteWord(opcode);
 }
 
 void CAArch64Assembler::Ldr_1q(REGISTERMD rt, REGISTER64 rn, uint32 offset)
@@ -1353,9 +1418,9 @@ void CAArch64Assembler::Str(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0xB9000000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Str(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Str(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0xB8206800;
+	uint32 opcode = uxtw ? 0xB8204800 : 0xB8206800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -1371,9 +1436,9 @@ void CAArch64Assembler::Str(REGISTER64 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0xF9000000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Str(REGISTER64 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Str(REGISTER64 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0xF8206800;
+	uint32 opcode = uxtw ? 0xF8204800 : 0xF8206800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -1388,9 +1453,9 @@ void CAArch64Assembler::Strb(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0x39000000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Strb(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Strb(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0x38206800;
+	uint32 opcode = uxtw ? 0x38204800 : 0x38206800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -1406,9 +1471,9 @@ void CAArch64Assembler::Strh(REGISTER32 rt, REGISTER64 rn, uint32 offset)
 	WriteLoadStoreOpImm(0x79000000, scaledOffset, rn, rt);
 }
 
-void CAArch64Assembler::Strh(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled)
+void CAArch64Assembler::Strh(REGISTER32 rt, REGISTER64 rn, REGISTER64 rm, bool scaled, bool uxtw)
 {
-	uint32 opcode = 0x78206800;
+	uint32 opcode = uxtw ? 0x78204800 : 0x78206800;
 	opcode |= (rt << 0);
 	opcode |= (rn << 5);
 	opcode |= scaled ? (1 << 12) : 0;
@@ -1422,6 +1487,15 @@ void CAArch64Assembler::Str_1s(REGISTERMD rt, REGISTER64 rn, uint32 offset)
 	uint32 scaledOffset = offset / 4;
 	assert(scaledOffset < 0x1000);
 	WriteLoadStoreOpImm(0xBD000000, scaledOffset, rn, rt);
+}
+
+void CAArch64Assembler::Str_1s_Uxtw(REGISTERMD rt, REGISTER64 rn, REGISTER32 rm)
+{
+	uint32 opcode = 0xBC204800;
+	opcode |= (rt << 0);
+	opcode |= (rn << 5);
+	opcode |= (rm << 16);
+	WriteWord(opcode);
 }
 
 void CAArch64Assembler::Str_1q(REGISTERMD rt, REGISTER64 rn, uint32 offset)
@@ -1470,6 +1544,23 @@ void CAArch64Assembler::Sub(REGISTER64 rd, REGISTER64 rn, uint16 imm, ADDSUB_IMM
 	WriteAddSubOpImm(0xD1000000, shift, imm, rn, rd);
 }
 
+void CAArch64Assembler::Subs(REGISTER32 rd, REGISTER32 rn, uint16 imm, ADDSUB_IMM_SHIFT_TYPE shift)
+{
+	WriteAddSubOpImm(0x71000000, shift, imm, rn, rd);
+}
+
+void CAArch64Assembler::Tbz(REGISTER32 rt, uint8 bit, LABEL label)
+{
+	CreateTestBitBranchLabelReference(label, CONDITION_EQ, rt, bit);
+	WriteWord(0);
+}
+
+void CAArch64Assembler::Tbnz(REGISTER32 rt, uint8 bit, LABEL label)
+{
+	CreateTestBitBranchLabelReference(label, CONDITION_NE, rt, bit);
+	WriteWord(0);
+}
+
 void CAArch64Assembler::Sub_4s(REGISTERMD rd, REGISTERMD rn, REGISTERMD rm)
 {
 	uint32 opcode = 0x6EA08400;
@@ -1494,6 +1585,14 @@ void CAArch64Assembler::Sub_16b(REGISTERMD rd, REGISTERMD rn, REGISTERMD rm)
 	opcode |= (rd << 0);
 	opcode |= (rn << 5);
 	opcode |= (rm << 16);
+	WriteWord(opcode);
+}
+
+void CAArch64Assembler::Sxtw(REGISTER64 rd, REGISTER32 rn)
+{
+	uint32 opcode = 0x93407C00;
+	opcode |= (rd << 0);
+	opcode |= (rn << 5);
 	WriteWord(opcode);
 }
 

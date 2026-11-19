@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <array>
+#include <vector>
 #include "Jitter_CodeGen.h"
 #include "AArch64Assembler.h"
 
@@ -19,6 +20,7 @@ namespace Jitter
 		void SetStream(Framework::CStream*) override;
 		void RegisterExternalSymbols(CObjectFile*) const override;
 		unsigned int GetAvailableRegisterCount() const override;
+		unsigned int GetAvailableCallerSavedRegisterCount() const override;
 		unsigned int GetAvailableMdRegisterCount() const override;
 		bool Has128BitsCallOperands() const override;
 		bool CanHold128BitsReturnValueInRegisters() const override;
@@ -33,15 +35,21 @@ namespace Jitter
 		{
 			m_fixedFrameExit = exit;
 		}
+		void SetFixedFrameRamBasePinned(bool pinned) override
+		{
+			m_fixedFrameRamBasePinned = pinned;
+		}
 		uint32 GetPointerSize() const override;
 
-		//Code for a fixed frame: entry(context, code) at offset 0, exit at exitOffset
-		static void GenerateFixedFrame(Framework::CStream&, uint32& exitOffset);
+		//Code for a fixed frame: entry(context, code) at offset 0, exit at exitOffset.
+		//When ramBaseOffset != 0, x28 is loaded from [context + ramBaseOffset] on entry.
+		static void GenerateFixedFrame(Framework::CStream&, uint32& exitOffset, uint32 ramBaseOffset = 0);
 
 	private:
 		void Emit_FixedFrameExit();
 
 		void* m_fixedFrameExit = nullptr;
+		bool m_fixedFrameRamBasePinned = false;
 		uint32 m_fixedFrameStackAlloc = 0;
 
 		typedef std::map<uint32, CAArch64Assembler::LABEL> LabelMapType;
@@ -72,7 +80,9 @@ namespace Jitter
 
 		enum
 		{
-			MAX_REGISTERS = 9,
+			MAX_CALLEE_SAVED_REGISTERS = 8,
+			MAX_CALLER_SAVED_REGISTERS = 8,
+			MAX_REGISTERS = MAX_CALLEE_SAVED_REGISTERS + MAX_CALLER_SAVED_REGISTERS,
 		};
 
 		enum
@@ -121,6 +131,7 @@ namespace Jitter
 
 		void LoadConstantInRegister(CAArch64Assembler::REGISTER32, uint32);
 		void LoadConstant64InRegister(CAArch64Assembler::REGISTER64, uint64);
+		void LoadRelocatablePointer64(CAArch64Assembler::REGISTER64, uintptr_t);
 
 		void LoadMemory64LowInRegister(CAArch64Assembler::REGISTER32, CSymbol*);
 		void LoadMemory64HighInRegister(CAArch64Assembler::REGISTER32, CSymbol*);
@@ -664,7 +675,17 @@ namespace Jitter
 		void Emit_LoadFromRef_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_VarVarAny(const STATEMENT&);
 		void Emit_PageAccess(const STATEMENT&);
+		void Emit_PageAccessImpl(const STATEMENT&, bool signExtToRel64 = false);
+		void Emit_PageAccess64(const STATEMENT&);
+		void Emit_PageAccess64Impl(const STATEMENT&, CSymbol* dstOverride);
+		void Emit_PageAccess128(const STATEMENT&);
+		void Emit_PageAccessFp32(const STATEMENT&);
+		void Emit_PageAccessBaseImm(const STATEMENT&, CAArch64Assembler::REGISTER32 baseReg, uint32 imm, CAArch64Assembler::REGISTER64 hostBaseReg, CSymbol* dstOverride = nullptr, bool signExtToRel64 = false);
+		void EnsureVerifiedBasePtr(uint32 slot, uint32 regIdx);
+		void EmitColdPageStubs();
 		void EmitPageAccessSlowPath(const STATEMENT&, CAArch64Assembler::REGISTER32, CAArch64Assembler::REGISTER32, bool);
+		uint32 EmitPageAccessSyncBefore(const STATEMENT&, uint32 extraStackBytes);
+		void EmitPageAccessSyncAfter(const STATEMENT&, uint32 extraStackBytes, uint32 mdSaveCount);
 		void Emit_LoadFromRef_Ref_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_Ref_VarVarAny(const STATEMENT&);
 		void Emit_StoreAtRef_VarAny(const STATEMENT&);
@@ -704,6 +725,9 @@ namespace Jitter
 		void Emit_ExternJmp(const STATEMENT&);
 		void Emit_ExternJmpDynamic(const STATEMENT&);
 		void Emit_ExternJmpRef(const STATEMENT&);
+		void Emit_ExternJmpCall(const STATEMENT&);
+		void Emit_ExternJmpCallRef(const STATEMENT&);
+		void Emit_ExternJmpRasCheck(const STATEMENT&);
 
 	public:
 		bool SupportsExternJmpRef() const override
@@ -728,6 +752,7 @@ namespace Jitter
 		void Emit_Select_VarVarAnyAny(const STATEMENT&);
 
 		void Emit_CmpSelectP1_AnyVar(const STATEMENT&);
+		void Emit_CmpSelectP1_VarCst(const STATEMENT&);
 		void Emit_CmpSelectP2_VarAnyAny(const STATEMENT&);
 
 		void Emit_Add64_MemMemMem(const STATEMENT&);
@@ -779,8 +804,10 @@ namespace Jitter
 		template <typename>
 		void Emit_Fpu_VarVarVar(const STATEMENT&);
 
+		void Emit_Fp32_Mov_RegReg(const STATEMENT&);
 		void Emit_Fp32_Mov_RegMem(const STATEMENT&);
 		void Emit_Fp32_Mov_MemReg(const STATEMENT&);
+		void Emit_Fp32_Mov_MemMem(const STATEMENT&);
 		void Emit_Fp32_LdCst_RegCst(const STATEMENT&);
 		void Emit_Fp32_LdCst_TmpCst(const STATEMENT&);
 		void Emit_Fp_SetRoundingMode_Cst(const STATEMENT&);
@@ -852,15 +879,51 @@ namespace Jitter
 		static const LITERAL128 g_fpClampMask1;
 		static const LITERAL128 g_fpClampMask2;
 
+		struct COLD_PAGE_STUB
+		{
+			enum KIND : uint8
+			{
+				KIND_32,
+				KIND_64,
+				KIND_128,
+				KIND_FP32,
+			};
+			KIND kind = KIND_32;
+			const STATEMENT* statement = nullptr;
+			CAArch64Assembler::LABEL coldLabel;
+			CAArch64Assembler::LABEL doneLabel;
+			CAArch64Assembler::REGISTER32 addressReg;
+			CAArch64Assembler::REGISTER32 indexReg;
+			CAArch64Assembler::REGISTER64 pageReg;
+			CAArch64Assembler::REGISTER32 offsetReg;
+			CAArch64Assembler::REGISTER32 valueReg32;
+			CAArch64Assembler::REGISTER64 valueReg64;
+			CAArch64Assembler::REGISTERMD valueRegMd;
+			uint32 size = 4;
+			bool isLoad = false;
+			bool hasDirectRam = false;
+			bool useBaseImm = false;
+			CAArch64Assembler::REGISTER32 baseReg = CAArch64Assembler::w0;
+			uint32 baseImm = 0;
+		};
+
 		Framework::CStream* m_stream = nullptr;
 		CAArch64Assembler m_assembler;
 		LabelMapType m_labels;
 		ParamStack m_params;
+		std::vector<COLD_PAGE_STUB> m_coldPageStubs;
 		uint32 m_nextTempRegister = 0;
 		uint32 m_nextTempRegisterMd = 0;
+		uint32 m_tempMdUsedMask = 0;
 		std::array<const LITERAL128*, MAX_TEMP_MD_REGS> m_tempRegisterMdLiteral = {};
 		uint16 m_registerSave = 0;
 		uint32 m_paramSpillBase = 0;
+		int m_verifiedBaseRegIdx[2] = {-1, -1};
+		uint32 m_verifiedBaseLru = 0;
+		bool m_blockUsedVerifiedBase = false;
+		bool m_precomputedPageAddrValid = false;
+		bool m_tbzSafe = false;
+		CAArch64Assembler::REGISTER32 m_precomputedPageAddrReg = CAArch64Assembler::w9;
 
 		bool m_generateRelocatableCalls = false;
 	};

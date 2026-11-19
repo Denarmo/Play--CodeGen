@@ -84,6 +84,12 @@ namespace Jitter
 		//Stack: function address (reference)
 		bool SupportsExternJmpRef() const;
 		void JumpToRef();
+		//Stack: expected return guest PC (32-bit); requires fixed frame on AArch64
+		void CallToDynamic(void* branchTarget, void* nextTarget);
+		//Stack: target code address (reference), expected return guest PC (32-bit); requires fixed frame on AArch64
+		void CallToRef(void* nextTarget);
+		//Stack: actual return guest PC (32-bit); returns via hardware RAS on match
+		void CheckRasReturn();
 		void Lookup(uint32*);
 		void Lzc();
 		void Mult();
@@ -108,17 +114,24 @@ namespace Jitter
 
 		void PushRelRef(size_t);
 		void PushRelAddrRef(size_t);
+		void PushCstPtr(uintptr_t);
 
 		void AddRef();
 		void IsRefNull();
 		void LoadFromRef();
 		void LoadFromRefIdx(size_t = sizeof(uint32));
 
-		//Stack: page table (reference), address. Pushes the value (zero extended for 8 and 16 bits).
+		//Stack: page table (or direct 32 MiB RAM base when pageLookupOffset != 0), address.
 		bool SupportsPageAccess() const;
-		void LoadFromPage(uint32 size, void* proxy);
-		//Stack: page table (reference), address, value.
-		void StoreAtPage(uint32 size, void* proxy);
+		void LoadFromPage(uint32 size, void* proxy, uint32 pageLookupOffset = 0);
+		//Stack: page table (or direct RAM base), address, value.
+		void StoreAtPage(uint32 size, void* proxy, uint32 pageLookupOffset = 0);
+		void Load64FromPage(void* proxy, uint32 pageLookupOffset = 0);
+		void Store64AtPage(void* proxy, uint32 pageLookupOffset = 0);
+		void MD_LoadFromPage(void* proxy, uint32 pageLookupOffset = 0);
+		void MD_StoreAtPage(void* proxy, uint32 pageLookupOffset = 0);
+		void FP_LoadFromPage(void* proxy, uint32 pageLookupOffset = 0);
+		void FP_StoreAtPage(void* proxy, uint32 pageLookupOffset = 0);
 		void Load8FromRef();
 		void Load8FromRefIdx(size_t = sizeof(uint8));
 		void Load16FromRef();
@@ -275,6 +288,8 @@ namespace Jitter
 			unsigned int lastUse = -1;
 			unsigned int firstDef = -1;
 			unsigned int lastDef = -1;
+			unsigned int liveStart = 0;
+			unsigned int liveEnd = 0;
 			bool aliased = false;
 			SYM_TYPE registerType = SYM_REGISTER;
 			unsigned int registerId = -1;
@@ -373,7 +388,7 @@ namespace Jitter
 		static AllocationRangeArray ComputeAllocationRanges(const BASIC_BLOCK&);
 		void ComputeLivenessForRange(const BASIC_BLOCK&, const AllocationRange&, SymbolRegAllocInfo&) const;
 		void MarkAliasedSymbols(const BASIC_BLOCK&, const AllocationRange&, SymbolRegAllocInfo&) const;
-		void AssociateSymbolsToRegisters(SymbolRegAllocInfo&) const;
+		void AssociateSymbolsToRegisters(SymbolRegAllocInfo&, unsigned int maxCallerSaved) const;
 
 		void NormalizeStatements(BASIC_BLOCK&);
 		unsigned int AllocateStack(BASIC_BLOCK&);

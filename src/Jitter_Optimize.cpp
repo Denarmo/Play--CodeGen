@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <vector>
 #include <algorithm>
+#include <unordered_set>
 #include "Jitter.h"
 #include "BitManip.h"
 
@@ -151,10 +152,6 @@ void CJitter::Compile()
 
 				//These don't need to be run more than once
 				ClampingElimination(basicBlock.statements);
-				if(m_codeGenSupportsCmpSelect)
-				{
-					MergeCmpSelectOps(basicBlock.statements);
-				}
 
 				auto versionedStatements = GenerateVersionedStatementList(basicBlock.statements);
 
@@ -172,6 +169,10 @@ void CJitter::Compile()
 				}
 
 				basicBlock.statements = CollapseVersionedStatementList(versionedStatements);
+				if(m_codeGenSupportsCmpSelect)
+				{
+					MergeCmpSelectOps(basicBlock.statements);
+				}
 				FixFlowControl(basicBlock.statements);
 				basicBlock.optimized = true;
 			}
@@ -607,8 +608,16 @@ bool CJitter::FoldConstantOperation(STATEMENT& statement)
 	}
 	else if(statement.op == OP_SELECT)
 	{
+		if(src1cst)
+		{
+			statement.op = OP_MOV;
+			statement.src1 = (src1cst->m_valueLow != 0) ? statement.src2 : statement.src3;
+			statement.src2.reset();
+			statement.src3.reset();
+			changed = true;
+		}
 		//If true and false values are the same, we don't care about the test
-		if(src2cst && src3cst && (src2cst->m_valueLow == src3cst->m_valueLow))
+		else if(src2cst && src3cst && (src2cst->m_valueLow == src3cst->m_valueLow))
 		{
 			uint32 value = src2cst->m_valueLow;
 			statement.op = OP_MOV;
@@ -1408,11 +1417,42 @@ bool CJitter::ClampingElimination(StatementList& statements)
 	bool changed = false;
 
 	std::map<uint32, uint32> temporaryValues;
+	std::unordered_set<uint64> knownClamped;
+
+	auto symKey = [](const CSymbol* sym) -> uint64 {
+		return (static_cast<uint64>(sym->m_type) << 32) | static_cast<uint64>(sym->m_valueLow);
+	};
+
+	auto invalidateDst = [&](const CSymbol* dst) {
+		knownClamped.erase(symKey(dst));
+		if(dst->m_type == SYM_RELATIVE)
+		{
+			knownClamped.erase((static_cast<uint64>(SYM_FP_RELATIVE32) << 32) | dst->m_valueLow);
+			knownClamped.erase((static_cast<uint64>(SYM_RELATIVE128) << 32) | (dst->m_valueLow & ~0xFU));
+		}
+		else if(dst->m_type == SYM_FP_RELATIVE32)
+		{
+			knownClamped.erase((static_cast<uint64>(SYM_RELATIVE128) << 32) | (dst->m_valueLow & ~0xFU));
+		}
+		else if(dst->m_type == SYM_RELATIVE128)
+		{
+			for(uint32 off = 0; off < 16; off += 4)
+			{
+				knownClamped.erase((static_cast<uint64>(SYM_FP_RELATIVE32) << 32) | (dst->m_valueLow + off));
+			}
+		}
+	};
 
 	for(auto statementIterator(statements.begin());
 	    statements.end() != statementIterator; ++statementIterator)
 	{
 		auto& statement = *statementIterator;
+
+		if((statement.op == OP_LABEL) || (statement.op == OP_CALL) ||
+		   (statement.op == OP_JMP) || (statement.op == OP_CONDJMP) || (statement.op == OP_GOTO))
+		{
+			knownClamped.clear();
+		}
 
 		auto dstSymbol = dynamic_symbolref_cast(SYM_TEMPORARY128, statement.dst);
 
@@ -1423,6 +1463,11 @@ bool CJitter::ClampingElimination(StatementList& statements)
 			auto src1Symbol = dynamic_symbolref_cast(SYM_CONSTANT, statement.src1);
 			temporaryValues.insert(
 			    std::make_pair(dstSymbol->m_valueLow, src1Symbol->m_valueLow));
+			if((src1Symbol->m_valueLow & 0x7F800000) != 0x7F800000)
+			{
+				knownClamped.insert(symKey(dstSymbol));
+			}
+			continue;
 		}
 		else if(dstSymbol)
 		{
@@ -1430,19 +1475,77 @@ bool CJitter::ClampingElimination(StatementList& statements)
 			assert(temporaryValues.find(dstSymbol->m_valueLow) == std::end(temporaryValues));
 		}
 
-		if((statement.op == OP_MD_CLAMP_S) &&
-		   statement.src1->GetSymbol()->IsTemporary())
+		if(((statement.op == OP_FP_CLAMP_S) || (statement.op == OP_MD_CLAMP_S)) &&
+		   statement.dst && statement.src1)
 		{
-			auto src1Symbol = dynamic_symbolref_cast(SYM_TEMPORARY128, statement.src1);
-			auto tempCstValue = temporaryValues.find(src1Symbol->m_valueLow);
-			if(tempCstValue != std::end(temporaryValues))
+			auto* srcSym = statement.src1->GetSymbol().get();
+			auto* dstSym = statement.dst->GetSymbol().get();
+			bool alreadyClamped = (knownClamped.find(symKey(srcSym)) != knownClamped.end());
+			if(!alreadyClamped && (statement.op == OP_MD_CLAMP_S) && srcSym->IsTemporary())
 			{
-				if((tempCstValue->second & 0x7F800000) != 0x7F800000)
+				auto src1Symbol = dynamic_symbolref_cast(SYM_TEMPORARY128, statement.src1);
+				auto tempCstValue = temporaryValues.find(src1Symbol->m_valueLow);
+				if((tempCstValue != std::end(temporaryValues)) && ((tempCstValue->second & 0x7F800000) != 0x7F800000))
 				{
-					//No clamping needed here
-					statement.op = OP_MOV;
-					changed = true;
+					alreadyClamped = true;
 				}
+			}
+			if(alreadyClamped)
+			{
+				statement.op = OP_MOV;
+				changed = true;
+			}
+			invalidateDst(dstSym);
+			knownClamped.insert(symKey(dstSym));
+			continue;
+		}
+
+		if(statement.dst)
+		{
+			auto* dstSym = statement.dst->GetSymbol().get();
+			bool dstClamped = false;
+			switch(statement.op)
+			{
+			case OP_FP_TOSINGLE_I32:
+			case OP_MD_TOSINGLE_I32:
+				//Any 32-bit signed integer converts to a finite float well within [-FLT_MAX, +FLT_MAX].
+				dstClamped = true;
+				break;
+			case OP_FP_LDCST:
+				if(statement.src1 && statement.src1->GetSymbol()->IsConstant() &&
+				   ((statement.src1->GetSymbol()->m_valueLow & 0x7F800000) != 0x7F800000))
+				{
+					dstClamped = true;
+				}
+				break;
+			case OP_MOV:
+			case OP_FP_ABS_S:
+			case OP_FP_NEG_S:
+			case OP_MD_ABS_S:
+			case OP_MD_NEG_S:
+				if(statement.src1 && knownClamped.find(symKey(statement.src1->GetSymbol().get())) != knownClamped.end())
+				{
+					dstClamped = true;
+				}
+				break;
+			case OP_FP_MIN_S:
+			case OP_FP_MAX_S:
+			case OP_MD_MIN_S:
+			case OP_MD_MAX_S:
+				if(statement.src1 && statement.src2 &&
+				   knownClamped.find(symKey(statement.src1->GetSymbol().get())) != knownClamped.end() &&
+				   knownClamped.find(symKey(statement.src2->GetSymbol().get())) != knownClamped.end())
+				{
+					dstClamped = true;
+				}
+				break;
+			default:
+				break;
+			}
+			invalidateDst(dstSym);
+			if(dstClamped)
+			{
+				knownClamped.insert(symKey(dstSym));
 			}
 		}
 	}
@@ -1485,8 +1588,52 @@ bool CJitter::MergeCmpSelectOps(StatementList& statements)
 
 		if(used) continue;
 
+		//Guard against constant-constant compares (already folded in practice)
+		bool src1cst = statement.src1->GetSymbol()->IsConstant();
+		bool src2cst = statement.src2->GetSymbol()->IsConstant();
+		if(src1cst && src2cst) continue;
+
+		auto cond = statement.jmpCondition;
+		if(src1cst && !src2cst)
+		{
+			std::swap(statement.src1, statement.src2);
+			switch(cond)
+			{
+			case CONDITION_EQ:
+			case CONDITION_NE:
+				break;
+			case CONDITION_BL:
+				cond = CONDITION_AB;
+				break;
+			case CONDITION_BE:
+				cond = CONDITION_AE;
+				break;
+			case CONDITION_AB:
+				cond = CONDITION_BL;
+				break;
+			case CONDITION_AE:
+				cond = CONDITION_BE;
+				break;
+			case CONDITION_LT:
+				cond = CONDITION_GT;
+				break;
+			case CONDITION_LE:
+				cond = CONDITION_GE;
+				break;
+			case CONDITION_GT:
+				cond = CONDITION_LT;
+				break;
+			case CONDITION_GE:
+				cond = CONDITION_LE;
+				break;
+			default:
+				assert(0);
+				break;
+			}
+		}
+
 		nextStatement.op = OP_CMPSELECT_P2;
-		nextStatement.jmpCondition = statement.jmpCondition;
+		nextStatement.jmpCondition = cond;
 		nextStatement.src1 = nextStatement.src2;
 		nextStatement.src2 = nextStatement.src3;
 		nextStatement.src3.reset();

@@ -152,6 +152,20 @@ void CCodeGen_x86::Emit_Fp32_SingleOp_MemVar(const STATEMENT& statement)
 	m_assembler.MovssEd(MakeMemoryFp32SymbolAddress(dst), resultRegister);
 }
 
+void CCodeGen_x86::Emit_Fp32_Mov_RegReg(const STATEMENT& statement)
+{
+	auto dst = statement.dst->GetSymbol().get();
+	auto src1 = statement.src1->GetSymbol().get();
+
+	assert(dst->m_type == SYM_FP_REGISTER32);
+	assert(src1->m_type == SYM_FP_REGISTER32);
+
+	if(dst->m_valueLow != src1->m_valueLow)
+	{
+		m_assembler.MovssEd(m_mdRegisters[dst->m_valueLow], CX86Assembler::MakeXmmRegisterAddress(m_mdRegisters[src1->m_valueLow]));
+	}
+}
+
 void CCodeGen_x86::Emit_Fp32_Mov_RegMem(const STATEMENT& statement)
 {
 	auto dst = statement.dst->GetSymbol().get();
@@ -170,6 +184,15 @@ void CCodeGen_x86::Emit_Fp32_Mov_MemReg(const STATEMENT& statement)
 	assert(src1->m_type == SYM_FP_REGISTER32);
 
 	m_assembler.MovssEd(MakeMemoryFp32SymbolAddress(dst), m_mdRegisters[src1->m_valueLow]);
+}
+
+void CCodeGen_x86::Emit_Fp32_Mov_MemMem(const STATEMENT& statement)
+{
+	auto dst = statement.dst->GetSymbol().get();
+	auto src1 = statement.src1->GetSymbol().get();
+
+	m_assembler.MovssEd(CX86Assembler::xMM0, MakeMemoryFp32SymbolAddress(src1));
+	m_assembler.MovssEd(MakeMemoryFp32SymbolAddress(dst), CX86Assembler::xMM0);
 }
 
 void CCodeGen_x86::Emit_Fp32_LdCst_RegCst(const STATEMENT& statement)
@@ -433,8 +456,10 @@ CCodeGen_x86::CONSTMATCHER CCodeGen_x86::g_fpuSseConstMatchers[] =
 	{ OP_FP_TOINT32_TRUNC_S, MATCH_FP_REGISTER32, MATCH_FP_VARIABLE32, MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp_ToInt32TruncS_RegVar },
 	{ OP_FP_TOINT32_TRUNC_S, MATCH_FP_MEMORY32,   MATCH_FP_VARIABLE32, MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp_ToInt32TruncS_MemVar },
 
+	{ OP_MOV,      MATCH_FP_REGISTER32, MATCH_FP_REGISTER32, MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp32_Mov_RegReg   },
 	{ OP_MOV,      MATCH_FP_REGISTER32, MATCH_FP_MEMORY32,   MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp32_Mov_RegMem   },
 	{ OP_MOV,      MATCH_FP_MEMORY32,   MATCH_FP_REGISTER32, MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp32_Mov_MemReg   },
+	{ OP_MOV,      MATCH_FP_MEMORY32,   MATCH_FP_MEMORY32,   MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp32_Mov_MemMem   },
 	{ OP_FP_LDCST, MATCH_FP_REGISTER32, MATCH_CONSTANT,      MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp32_LdCst_RegCst },
 
 	{ OP_FP_SETROUNDINGMODE, MATCH_NIL, MATCH_CONSTANT, MATCH_NIL, MATCH_NIL, &CCodeGen_x86::Emit_Fp_Sse_SetRoundingMode_Cst },

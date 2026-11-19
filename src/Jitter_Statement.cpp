@@ -193,6 +193,15 @@ void Jitter::DumpStatementList(std::ostream& outputStream, const StatementList& 
 		case OP_EXTERNJMP_REF:
 			outputStream << " EXTJMP_REF ";
 			break;
+		case OP_EXTERNJMP_CALL:
+			outputStream << " EXTJMP_CALL ";
+			break;
+		case OP_EXTERNJMP_CALL_REF:
+			outputStream << " EXTJMP_CALL_REF ";
+			break;
+		case OP_EXTERNJMP_RAS_CHECK:
+			outputStream << " EXTJMP_RAS_CHECK ";
+			break;
 		case OP_LABEL:
 			outputStream << "LABEL_" << statement.jmpBlock << ":";
 			break;

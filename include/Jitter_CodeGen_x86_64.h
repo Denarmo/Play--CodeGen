@@ -160,6 +160,9 @@ namespace Jitter
 		void Emit_LoadFromRef_Ref_VarVar(const STATEMENT&);
 		void Emit_LoadFromRef_Ref_VarVarAny(const STATEMENT&);
 		void Emit_PageAccess(const STATEMENT&);
+		void Emit_PageAccess64(const STATEMENT&);
+		void Emit_PageAccess128(const STATEMENT&);
+		void Emit_PageAccessFp32(const STATEMENT&);
 
 	public:
 		bool SupportsPageAccess() const override
