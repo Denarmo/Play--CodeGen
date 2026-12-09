@@ -681,6 +681,7 @@ namespace Jitter
 		void Emit_PageAccess128(const STATEMENT&);
 		void Emit_PageAccessFp32(const STATEMENT&);
 		void Emit_PageAccessBaseImm(const STATEMENT&, CAArch64Assembler::REGISTER32 baseReg, uint32 imm, CAArch64Assembler::REGISTER64 hostBaseReg, CSymbol* dstOverride = nullptr, bool signExtToRel64 = false);
+		void Emit_PageAccessBaseImmPair(const STATEMENT& stmt1, const STATEMENT& stmt2, CAArch64Assembler::REGISTER32 baseReg, uint32 imm1, CAArch64Assembler::REGISTER64 hostBaseReg);
 		void EnsureVerifiedBasePtr(uint32 slot, uint32 regIdx);
 		void EmitColdPageStubs();
 		void EmitPageAccessSlowPath(const STATEMENT&, CAArch64Assembler::REGISTER32, CAArch64Assembler::REGISTER32, bool);

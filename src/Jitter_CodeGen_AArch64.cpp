@@ -813,14 +813,61 @@ void CCodeGen_AArch64::GenerateCode(const StatementList& statements, unsigned in
 							}
 						}
 					}
-					Emit_PageAccessBaseImm(*pageIt, g_registers[baseRegIdx], baseImm, kVerifiedBaseRegs[slot], dstOverride, signExtToRel64);
-					if(pageIt->dst && pageIt->dst->GetSymbol()->m_type == SYM_REGISTER)
+					bool paired = false;
+					if(!signExtToRel64 && !dstOverride &&
+					   (pageIt->op == OP_LOADFROMPAGE || pageIt->op == OP_STOREATPAGE) &&
+					   (baseImm & 3U) == 0 && baseImm <= 252U)
 					{
-						int dstIdx = static_cast<int>(pageIt->dst->GetSymbol()->m_valueLow);
-						if(m_verifiedBaseRegIdx[0] == dstIdx) m_verifiedBaseRegIdx[0] = -1;
-						if(m_verifiedBaseRegIdx[1] == dstIdx) m_verifiedBaseRegIdx[1] = -1;
+						bool writesBase1 = (pageIt->dst && pageIt->dst->GetSymbol()->m_type == SYM_REGISTER &&
+						                    pageIt->dst->GetSymbol()->m_valueLow == baseRegIdx);
+						auto after1 = std::next(pageIt);
+						if(!writesBase1 && after1 != statements.end())
+						{
+							uint32 baseRegIdx2 = 0, baseImm2 = 0;
+							StatementList::const_iterator pageIt2;
+							bool fusedAdd2 = false;
+							if(matchBaseImmPage(after1, baseRegIdx2, baseImm2, pageIt2, fusedAdd2) &&
+							   baseRegIdx2 == baseRegIdx &&
+							   pageIt2->op == pageIt->op &&
+							   baseImm2 == (baseImm + 4U))
+							{
+								if(pageIt->op == OP_LOADFROMPAGE)
+								{
+									auto* d1 = pageIt->dst->GetSymbol().get();
+									auto* d2 = pageIt2->dst->GetSymbol().get();
+									if(d1->m_type == SYM_REGISTER && d2->m_type == SYM_REGISTER &&
+									   d1->m_valueLow != d2->m_valueLow)
+									{
+										Emit_PageAccessBaseImmPair(*pageIt, *pageIt2, g_registers[baseRegIdx], baseImm, kVerifiedBaseRegs[slot]);
+										if(d2->m_valueLow == baseRegIdx)
+										{
+											if(m_verifiedBaseRegIdx[0] == static_cast<int>(baseRegIdx)) m_verifiedBaseRegIdx[0] = -1;
+											if(m_verifiedBaseRegIdx[1] == static_cast<int>(baseRegIdx)) m_verifiedBaseRegIdx[1] = -1;
+										}
+										it = pageIt2;
+										paired = true;
+									}
+								}
+								else if(pageIt2->src2 && pageIt2->src2->GetSymbol()->m_type == SYM_REGISTER)
+								{
+									Emit_PageAccessBaseImmPair(*pageIt, *pageIt2, g_registers[baseRegIdx], baseImm, kVerifiedBaseRegs[slot]);
+									it = pageIt2;
+									paired = true;
+								}
+							}
+						}
 					}
-					it = advanceTo;
+					if(!paired)
+					{
+						Emit_PageAccessBaseImm(*pageIt, g_registers[baseRegIdx], baseImm, kVerifiedBaseRegs[slot], dstOverride, signExtToRel64);
+						if(pageIt->dst && pageIt->dst->GetSymbol()->m_type == SYM_REGISTER)
+						{
+							int dstIdx = static_cast<int>(pageIt->dst->GetSymbol()->m_valueLow);
+							if(m_verifiedBaseRegIdx[0] == dstIdx) m_verifiedBaseRegIdx[0] = -1;
+							if(m_verifiedBaseRegIdx[1] == dstIdx) m_verifiedBaseRegIdx[1] = -1;
+						}
+						it = advanceTo;
+					}
 					continue;
 				}
 			}
@@ -2825,6 +2872,81 @@ void CCodeGen_AArch64::Emit_PageAccessBaseImm(const STATEMENT& statement, CAArch
 	}
 
 	m_coldPageStubs.push_back(stub);
+}
+
+void CCodeGen_AArch64::Emit_PageAccessBaseImmPair(const STATEMENT& stmt1, const STATEMENT& stmt2, CAArch64Assembler::REGISTER32 baseReg, uint32 imm1, CAArch64Assembler::REGISTER64 hostBaseReg)
+{
+	bool isLoad = (stmt1.op == OP_LOADFROMPAGE);
+	auto coldLabel1 = m_assembler.CreateLabel();
+	auto coldLabel2 = m_assembler.CreateLabel();
+	auto doneLabel = m_assembler.CreateLabel();
+
+	auto coldAddrReg = GetNextTempRegister();
+	auto coldIdxReg = GetNextTempRegister();
+	auto coldPageReg = GetNextTempRegister64();
+	auto coldOffReg = GetNextTempRegister();
+
+	CAArch64Assembler::REGISTER32 valReg1;
+	CAArch64Assembler::REGISTER32 valReg2;
+	if(isLoad)
+	{
+		valReg1 = g_registers[stmt1.dst->GetSymbol()->m_valueLow];
+		valReg2 = g_registers[stmt2.dst->GetSymbol()->m_valueLow];
+		assert(valReg1 != valReg2);
+	}
+	else
+	{
+		valReg1 = PrepareSymbolRegisterUse(stmt1.src2->GetSymbol().get(), GetNextTempRegister());
+		valReg2 = g_registers[stmt2.src2->GetSymbol()->m_valueLow];
+	}
+
+	m_assembler.Cbz(hostBaseReg, coldLabel1);
+	if(isLoad)
+	{
+		m_assembler.Ldp(valReg1, valReg2, hostBaseReg, static_cast<int32>(imm1));
+	}
+	else
+	{
+		m_assembler.Stp(valReg1, valReg2, hostBaseReg, static_cast<int32>(imm1));
+	}
+	m_assembler.MarkLabel(doneLabel);
+
+	COLD_PAGE_STUB stub1;
+	stub1.kind = COLD_PAGE_STUB::KIND_32;
+	stub1.statement = &stmt1;
+	stub1.coldLabel = coldLabel1;
+	stub1.doneLabel = coldLabel2;
+	stub1.addressReg = coldAddrReg;
+	stub1.indexReg = coldIdxReg;
+	stub1.pageReg = coldPageReg;
+	stub1.offsetReg = coldOffReg;
+	stub1.valueReg32 = valReg1;
+	stub1.size = 4;
+	stub1.isLoad = isLoad;
+	stub1.hasDirectRam = true;
+	stub1.useBaseImm = true;
+	stub1.baseReg = baseReg;
+	stub1.baseImm = imm1;
+
+	COLD_PAGE_STUB stub2;
+	stub2.kind = COLD_PAGE_STUB::KIND_32;
+	stub2.statement = &stmt2;
+	stub2.coldLabel = coldLabel2;
+	stub2.doneLabel = doneLabel;
+	stub2.addressReg = coldAddrReg;
+	stub2.indexReg = coldIdxReg;
+	stub2.pageReg = coldPageReg;
+	stub2.offsetReg = coldOffReg;
+	stub2.valueReg32 = valReg2;
+	stub2.size = 4;
+	stub2.isLoad = isLoad;
+	stub2.hasDirectRam = true;
+	stub2.useBaseImm = true;
+	stub2.baseReg = baseReg;
+	stub2.baseImm = imm1 + 4U;
+
+	m_coldPageStubs.push_back(stub1);
+	m_coldPageStubs.push_back(stub2);
 }
 
 void CCodeGen_AArch64::EmitColdPageStubs()

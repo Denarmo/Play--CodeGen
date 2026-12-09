@@ -926,9 +926,7 @@ void CCodeGen_x86_64::Emit_PageAccess(const STATEMENT& statement)
 	if(statement.pageLookupOffset != 0)
 	{
 		auto pageTableLabel = m_assembler.CreateLabel();
-		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
-		m_assembler.ShrEd(CX86Assembler::MakeRegisterAddress(indexReg), 25);
-		m_assembler.TestEd(indexReg, CX86Assembler::MakeRegisterAddress(indexReg));
+		m_assembler.TestId(CX86Assembler::MakeRegisterAddress(addressReg), 0xFE000000);
 		m_assembler.JnzJx(pageTableLabel);
 		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
 		m_assembler.AndId(CX86Assembler::MakeRegisterAddress(indexReg), 0x02000000 - size);
@@ -1107,9 +1105,7 @@ void CCodeGen_x86_64::Emit_PageAccess64(const STATEMENT& statement)
 	if(statement.pageLookupOffset != 0)
 	{
 		auto pageTableLabel = m_assembler.CreateLabel();
-		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
-		m_assembler.ShrEd(CX86Assembler::MakeRegisterAddress(indexReg), 25);
-		m_assembler.TestEd(indexReg, CX86Assembler::MakeRegisterAddress(indexReg));
+		m_assembler.TestId(CX86Assembler::MakeRegisterAddress(addressReg), 0xFE000000);
 		m_assembler.JnzJx(pageTableLabel);
 		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
 		m_assembler.AndId(CX86Assembler::MakeRegisterAddress(indexReg), 0x01FFFFF8);
@@ -1288,9 +1284,7 @@ void CCodeGen_x86_64::Emit_PageAccess128(const STATEMENT& statement)
 	if(statement.pageLookupOffset != 0)
 	{
 		auto pageTableLabel = m_assembler.CreateLabel();
-		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
-		m_assembler.ShrEd(CX86Assembler::MakeRegisterAddress(indexReg), 25);
-		m_assembler.TestEd(indexReg, CX86Assembler::MakeRegisterAddress(indexReg));
+		m_assembler.TestId(CX86Assembler::MakeRegisterAddress(addressReg), 0xFE000000);
 		m_assembler.JnzJx(pageTableLabel);
 		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
 		m_assembler.AndId(CX86Assembler::MakeRegisterAddress(indexReg), 0x01FFFFF0);
@@ -1475,9 +1469,7 @@ void CCodeGen_x86_64::Emit_PageAccessFp32(const STATEMENT& statement)
 	if(statement.pageLookupOffset != 0)
 	{
 		auto pageTableLabel = m_assembler.CreateLabel();
-		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
-		m_assembler.ShrEd(CX86Assembler::MakeRegisterAddress(indexReg), 25);
-		m_assembler.TestEd(indexReg, CX86Assembler::MakeRegisterAddress(indexReg));
+		m_assembler.TestId(CX86Assembler::MakeRegisterAddress(addressReg), 0xFE000000);
 		m_assembler.JnzJx(pageTableLabel);
 		m_assembler.MovEd(indexReg, CX86Assembler::MakeRegisterAddress(addressReg));
 		m_assembler.AndId(CX86Assembler::MakeRegisterAddress(indexReg), 0x01FFFFFC);

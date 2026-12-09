@@ -253,6 +253,7 @@ public:
 	void TestEb(BYTEREGISTER, const CAddress&);
 	void TestEd(REGISTER, const CAddress&);
 	void TestEq(REGISTER, const CAddress&);
+	void TestId(const CAddress&, uint32);
 	void XorEd(REGISTER, const CAddress&);
 	void XorId(const CAddress&, uint32);
 	void XorGd(const CAddress&, REGISTER);

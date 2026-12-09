@@ -1076,6 +1076,16 @@ void CX86Assembler::TestEq(REGISTER registerId, const CAddress& address)
 	WriteEvGvOp(0x85, true, address, registerId);
 }
 
+void CX86Assembler::TestId(const CAddress& address, uint32 constant)
+{
+	WriteRexByte(false, address);
+	CAddress newAddress(address);
+	newAddress.ModRm.nFnReg = 0x00;
+	WriteByte(0xF7);
+	newAddress.Write(&m_tmpStream);
+	WriteDWord(constant);
+}
+
 void CX86Assembler::XorEd(REGISTER registerId, const CAddress& address)
 {
 	WriteEvGvOp(0x33, false, address, registerId);
